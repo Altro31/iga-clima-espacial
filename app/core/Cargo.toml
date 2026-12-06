@@ -1,0 +1,12 @@
+[package]
+name = "iga-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bytes = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "macros"] }
+tokio-postgres = "0.7"
