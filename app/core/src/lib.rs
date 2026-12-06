@@ -1,8 +1,15 @@
-//! Núcleo de la app: parser del txt de la estación (puerto del script
-//! `Bash/meteo_daily_data_processing_15.sh`) e importación atómica a Postgres.
+//! Núcleo de la app: lectura y validación de archivos de la estación (txt/csv),
+//! resumen por hora, cola local y subida atómica a Postgres sin duplicados.
 
+pub mod aggregate;
+pub mod csv_input;
 pub mod import;
+pub mod ingest;
+pub mod model;
 pub mod parser;
+pub mod queue;
+pub mod sync;
 
+pub use aggregate::{aggregate_hourly, Aggregated, Resolution};
 pub use import::{connect, upload, ConnectionProvider, ImportError, UploadReport};
-pub use parser::{parse, to_csv, Issue, ParseError, ParsedFile, Severity, COLUMNS, STATION_ID};
+pub use model::*;

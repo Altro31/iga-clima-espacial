@@ -1,168 +1,223 @@
-use serde::Serialize;
-
-/// Columnas de `metrics`, en el orden del `\copy` del script original.
-pub const COLUMNS: [&str; 18] = [
-    "date_time", "id_station", "wind_min_dir", "wind_ave_dir", "wind_max_dir",
-    "wind_min_speed", "wind_ave_speed", "wind_max_speed", "temperature", "humidity",
-    "pressure", "rain_accum", "rain_duration", "rain_intensity", "hail_accum",
-    "hail_duration", "hail_intensity", "file_name",
-];
-
-/// Identificador fijo de la estación (el `awk` del script fuerza `$2="meteo_IGA"`).
-pub const STATION_ID: &str = "meteo_IGA";
+//! Parser del txt de la estación (sustituye al `tr | sed | awk` del script).
+//!
+//! Formato real (comprobado con archivos de la estación):
+//! `2021-10-16,00:00:05,0R0,Dn=021D,Dm=080D,Dx=108D,Sn=0.2M,Sm=0.4M,Sx=0.6M,Ta=27.3C,
+//! Ua=76.7P,Pa=1.0094B,Rc=0.00M,Rd=0s,Ri=0.0M,Hc=0.0M,Hd=0s,Hi=0.0M` (una línea cada 5 s).
+use crate::model::*;
+use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ParseError {
     #[error("el nombre del archivo debe ser AAAA-MM-DD.txt (recibido: {0})")]
     BadFileName(String),
-    #[error("el archivo no contiene registros")]
-    Empty,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Severity {
-    Warning,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Issue {
-    pub line: usize,
-    pub severity: Severity,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct ParsedFile {
-    pub file_name: String,
-    /// AAAA-MM-DD
-    pub date: String,
-    pub rows: Vec<Vec<String>>,
-    pub issues: Vec<Issue>,
-}
-
-impl ParsedFile {
-    pub fn has_errors(&self) -> bool {
-        self.issues.iter().any(|i| i.severity == Severity::Error)
-    }
 }
 
 /// Valida `AAAA-MM-DD.txt` y devuelve la fecha.
 pub fn validate_file_name(name: &str) -> Result<String, ParseError> {
-    let bad = || ParseError::BadFileName(name.to_string());
-    let stem = name.strip_suffix(".txt").ok_or_else(bad)?;
-    let p: Vec<&str> = stem.split('-').collect();
-    if p.len() != 3 || p[0].len() != 4 || p[1].len() != 2 || p[2].len() != 2 {
-        return Err(bad());
+    let stem = name.strip_suffix(".txt").ok_or_else(|| ParseError::BadFileName(name.into()))?;
+    if is_valid_date(stem) && stem[..4].parse::<u32>().unwrap_or(0) >= 2020 {
+        Ok(stem.to_string())
+    } else {
+        Err(ParseError::BadFileName(name.into()))
     }
-    let n: Vec<u32> = p
-        .iter()
-        .map(|s| s.parse::<u32>().map_err(|_| bad()))
-        .collect::<Result<_, _>>()?;
-    if n[0] < 2020 || !(1..=12).contains(&n[1]) || !(1..=31).contains(&n[2]) {
-        return Err(bad());
-    }
-    Ok(stem.to_string())
 }
 
-/// Equivale a `tr -d 'aA-zZ = [:blank:] # \r'` del script: elimina letras
-/// (y el rango ASCII A–z), `=`, espacios/tabs, `#` y retornos de carro.
-fn tr_delete(c: char) -> bool {
-    matches!(c, 'A'..='z' | 'Z' | '=' | ' ' | '\t' | '#' | '\r')
-}
-
-/// Transforma una línea cruda en los 18 campos (equivale a `tr | sed | awk`).
-fn transform_line(line: &str, file_name: &str) -> Vec<String> {
-    let cleaned: String = line.chars().filter(|c| !tr_delete(*c)).collect();
-    // sed "s/,/ /1": la primera coma pasa a espacio (fecha + hora en una columna).
-    let joined = cleaned.replacen(',', " ", 1);
-    let mut fields: Vec<String> = format!("{joined},{file_name}")
-        .split(',')
-        .map(str::to_string)
-        .collect();
-    // awk '$2="meteo_IGA"'
-    if fields.len() >= 2 {
-        fields[1] = STATION_ID.to_string();
+/// Convierte una línea ya limpia en una fila de 18 campos.
+fn parse_record(line: &str, date: &str, file_name: &str) -> Result<Row, (&'static str, String)> {
+    let f: Vec<&str> = line.split(',').collect();
+    if f.len() != 18 {
+        return Err((
+            "WRONG_FIELD_COUNT",
+            format!("la línea está incompleta o dañada (tiene {} campos y se esperaban 18)", f.len()),
+        ));
     }
-    fields
+    if !is_valid_date(f[0]) {
+        return Err(("BAD_DATE", format!("la fecha «{}» no es válida", f[0])));
+    }
+    if !is_valid_time(f[1]) {
+        return Err(("BAD_TIME", format!("la hora «{}» no es válida", f[1])));
+    }
+    if f[0] != date {
+        return Err(("OTHER_DAY", format!("la fila es del {} y el archivo es del {}", f[0], date)));
+    }
+    let mut row: Row = Vec::with_capacity(18);
+    row.push(format!("{} {}", f[0], f[1]));
+    row.push(STATION_ID.to_string());
+    for (i, spec) in SPECS.iter().enumerate() {
+        let cell = f[3 + i];
+        let (k, val) = cell.split_once('=').ok_or(("BAD_FIELD", format!("falta «{}=» en «{}»", spec.key, cell)))?;
+        if k != spec.key {
+            return Err(("BAD_FIELD", format!("se esperaba {} y llegó {}", spec.key, k)));
+        }
+        let num = val.strip_suffix(spec.unit).ok_or((
+            "BAD_UNIT",
+            format!("{}: unidad inesperada en «{}» (se esperaba «{}»)", spec.label, val, spec.unit),
+        ))?;
+        if !is_plain_number(num) {
+            return Err(("BAD_NUMBER", format!("{}: «{}» no es un número", spec.label, num)));
+        }
+        let v: f64 = num.parse().map_err(|_| ("BAD_NUMBER", format!("{}: «{}» no es un número", spec.label, num)))?;
+        if let Some(msg) = check_range(i, v) {
+            return Err(("OUT_OF_RANGE", msg));
+        }
+        row.push(num.to_string());
+    }
+    row.push(file_name.to_string());
+    Ok(row)
 }
 
-pub fn parse(file_name: &str, content: &str) -> Result<ParsedFile, ParseError> {
-    let date = validate_file_name(file_name)?;
-    let mut rows = Vec::new();
-    let mut issues = Vec::new();
+/// Procesa el contenido (bytes) de un `AAAA-MM-DD.txt`.
+pub fn parse_bytes(file_name: &str, bytes: &[u8]) -> Result<ParsedFile, Rejection> {
+    let date = validate_file_name(file_name)
+        .map_err(|e| Rejection::simple("BAD_FILE_NAME", e.to_string()))?;
+    let mut log = IssueLog::default();
 
-    for (i, line) in content.lines().enumerate() {
-        if line.trim().is_empty() {
+    // Bytes nulos: los deja la estación al cortarse la luz. Cada racha se trata
+    // como salto de línea para no pegar un registro roto con el siguiente.
+    let nul = bytes.iter().filter(|b| **b == 0).count();
+    if nul > 0 {
+        log.push(Issue::new(
+            0,
+            Severity::Warning,
+            "NUL_BYTES",
+            format!("El archivo tenía {nul} caracteres vacíos (corrupción, por ejemplo por un corte eléctrico); se ignoraron."),
+        ));
+    }
+    let cleaned: Vec<u8> = bytes.iter().map(|b| if *b == 0 { b'\n' } else { *b }).collect();
+    let text = String::from_utf8_lossy(&cleaned);
+
+    let mut by_time: BTreeMap<String, Row> = BTreeMap::new();
+    let mut dup = 0usize;
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
             continue;
         }
-        let fields = transform_line(line, file_name);
-        if fields.len() != COLUMNS.len() {
-            issues.push(Issue {
-                line: i + 1,
-                severity: Severity::Error,
-                message: format!("se esperaban {} campos y hay {}", COLUMNS.len(), fields.len()),
-            });
-        } else if !fields[0].starts_with(&date) {
-            issues.push(Issue {
-                line: i + 1,
-                severity: Severity::Warning,
-                message: format!("la fecha de la fila ({}) no coincide con el archivo", fields[0]),
-            });
+        match parse_record(line, &date, file_name) {
+            Ok(row) => {
+                if by_time.contains_key(&row[0]) {
+                    dup += 1;
+                } else {
+                    by_time.insert(row[0].clone(), row);
+                }
+            }
+            Err((code, msg)) => log.push(Issue::new(i + 1, Severity::Error, code, format!("Línea descartada: {msg}."))),
         }
-        rows.push(fields);
     }
-    if rows.is_empty() {
-        return Err(ParseError::Empty);
+    if dup > 0 {
+        log.push(Issue::new(0, Severity::Warning, "DUPLICATE_ROWS", format!("{dup} filas repetidas (misma fecha y hora) se ignoraron.")));
     }
-    Ok(ParsedFile { file_name: file_name.into(), date, rows, issues })
+    if by_time.is_empty() {
+        return Err(Rejection {
+            reason: "El archivo no contiene ninguna línea válida.".into(),
+            issues: log.items,
+            error_count: log.errors.max(1),
+        });
+    }
+    let rows: Vec<Row> = by_time.into_values().collect();
+    Ok(ParsedFile {
+        file_name: file_name.into(),
+        date,
+        source: "txt".into(),
+        rows,
+        issues: log.items,
+        error_count: log.errors,
+        warning_count: log.warnings,
+    })
 }
 
-/// CSV sin cabecera, igual que el generado por el script (listo para `\copy`).
-pub fn to_csv(p: &ParsedFile) -> String {
-    let mut out = String::new();
-    for r in &p.rows {
+/// Atajo para texto ya decodificado (tests).
+pub fn parse(file_name: &str, content: &str) -> Result<ParsedFile, Rejection> {
+    parse_bytes(file_name, content.as_bytes())
+}
+
+/// CSV sin cabecera, igual que el que generaba el script (listo para `\copy`).
+pub fn rows_to_csv(rows: &[Row]) -> String {
+    let mut out = String::with_capacity(rows.len() * 128);
+    for r in rows {
         out.push_str(&r.join(","));
         out.push('\n');
     }
     out
 }
 
+pub fn to_csv(p: &ParsedFile) -> String {
+    rows_to_csv(&p.rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const FIX: &str = include_str!("../tests/fixtures/2024-03-05.txt");
+    const REAL: &str = include_str!("../tests/fixtures/2021-10-16.txt");
 
     #[test]
     fn file_name_validation() {
-        assert!(validate_file_name("2024-03-05.txt").is_ok());
-        for bad in ["2024-03-05.csv", "03-05-2024.txt", "2019-01-01.txt", "2024-13-01.txt", "x.txt"] {
+        assert!(validate_file_name("2021-10-16.txt").is_ok());
+        for bad in ["2021-10-16.csv", "16-10-2021.txt", "2019-01-01.txt", "2021-13-01.txt", "2021-02-30.txt", "x.txt"] {
             assert!(validate_file_name(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn golden_row() {
-        let p = parse("2024-03-05.txt", FIX).unwrap();
-        assert_eq!(p.rows.len(), 3);
-        assert!(p.issues.is_empty());
+    fn real_sample_matches_script_output() {
+        // Salida exacta del script original para la primera línea.
+        let p = parse("2021-10-16.txt", REAL).unwrap();
+        assert_eq!(p.error_count, 0);
         assert_eq!(
             to_csv(&p).lines().next().unwrap(),
-            "2024-03-05 00:00:00,meteo_IGA,090,120,150,1.2,2.4,3.6,24.1,65.0,1012.3,0.00,0,0.0,0.0,0,0.0,2024-03-05.txt"
+            "2021-10-16 00:00:00,meteo_IGA,022,017,347,0.1,0.2,0.2,27.3,76.7,1.0094,0.00,0,0.0,0.0,0,0.0,2021-10-16.txt"
         );
     }
 
     #[test]
-    fn flags_bad_rows_and_skips_blank_lines() {
-        let p = parse("2024-03-05.txt", "\n2024-03-05,00:00:00,Dn=1D\n").unwrap();
-        assert!(p.has_errors());
-        assert_eq!(p.issues[0].line, 2);
+    fn truncated_line_is_dropped_not_shifted() {
+        let txt = format!("{}2021-10-16,19:57:30,\n", REAL);
+        let p = parse("2021-10-16.txt", &txt).unwrap();
+        assert_eq!(p.error_count, 1);
+        assert_eq!(p.rows.len(), REAL.lines().count());
+        assert!(p.issues[0].message.contains("incompleta"));
+    }
+
+    #[test]
+    fn nul_run_glued_to_next_record_is_recovered() {
+        let mut b = Vec::new();
+        for (i, l) in REAL.lines().enumerate() {
+            b.extend_from_slice(l.as_bytes());
+            b.extend_from_slice(b"\r\n");
+            if i == 1 {
+                b.extend(std::iter::repeat(0u8).take(50)); // racha de NULs, sin salto de línea
+            }
+        }
+        let p = parse_bytes("2021-10-16.txt", &b).unwrap();
+        assert_eq!(p.rows.len(), REAL.lines().count());
+        assert_eq!(p.error_count, 0);
+        assert_eq!(p.warning_count, 1);
+    }
+
+    #[test]
+    fn bad_unit_and_range_are_rejected() {
+        let l = REAL.lines().next().unwrap();
+        let hpa = l.replace("Pa=1.0094B", "Pa=1009.4H");
+        let hum = l.replace("Ua=76.7P", "Ua=176.7P");
+        let nan = l.replace("Ta=27.3C", "Ta=NaNC");
+        for bad in [hpa, hum, nan] {
+            assert_eq!(parse("2021-10-16.txt", &bad).unwrap_err().error_count, 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn other_day_rows_and_duplicates() {
+        let l = REAL.lines().next().unwrap();
+        let other = l.replace("2021-10-16", "2021-10-17");
+        let txt = format!("{l}\n{l}\n{other}\n");
+        let p = parse("2021-10-16.txt", &txt).unwrap();
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!((p.error_count, p.warning_count), (1, 1));
     }
 
     #[test]
     fn empty_file_rejected() {
-        assert_eq!(parse("2024-03-05.txt", "\r\n  \n"), Err(ParseError::Empty));
+        assert!(parse("2021-10-16.txt", "\r\n  \n").is_err());
     }
 }
