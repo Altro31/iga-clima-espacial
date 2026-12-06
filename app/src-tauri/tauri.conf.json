@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "cu.iga.meteo-importer",
   "build": {
-    "beforeDevCommand": "pn dev",
+    "beforeDevCommand": "pnpm dev",
     "devUrl": "https://iga-meteo-importer.localhost",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "pnpm run build",
     "frontendDist": "../dist"
   },
   "app": {

@@ -14,7 +14,7 @@ App de escritorio (Tauri 2 + React/TS) que lleva los datos de la estación meteo
 - `src/` – interfaz (`help.ts` contiene todos los textos de ayuda).
 
 ```bash
-npm install && npm run tauri dev      # requiere Rust y las dependencias de Tauri del SO
+pnpm install && pnpm run tauri dev     # requiere Rust y las dependencias de Tauri del SO
 cargo test -p iga-core                # parser, CSV, agregación y cola
 IGA_SAMPLES_DIR=/ruta/a/txt cargo test -p iga-core --test real_data -- --nocapture   # archivos reales
 IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --ignored --test-threads=1   # BD (recrea csv_file/metrics)

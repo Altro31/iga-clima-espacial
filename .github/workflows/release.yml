@@ -40,11 +40,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,7 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: app }
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
         working-directory: app
 
       - uses: tauri-apps/tauri-action@v0
