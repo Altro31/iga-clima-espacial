@@ -1,55 +1,65 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api as realApi, COLUMNS, inTauri, ParsedFile } from "./api";
+import { Api, inTauri, realApi, Rejected, Preview, QueueItem, Resolution, Settings, Status } from "./api";
 import { mockApi } from "./mock";
+import HelpTip from "./HelpTip";
+import { STEPS } from "./help";
 
-const api = inTauri ? realApi : mockApi;
+const api: Api = inTauri ? realApi : mockApi;
 
 type Db = "checking" | "online" | "offline";
 type Log = { t: string; kind: "ok" | "warn" | "err" | "info"; msg: string };
 
-const GROUPS: { label: string; cols: number[] }[] = [
-  { label: "Registro", cols: [0, 1] },
-  { label: "Viento · dirección", cols: [2, 3, 4] },
-  { label: "Viento · velocidad", cols: [5, 6, 7] },
-  { label: "Atmósfera", cols: [8, 9, 10] },
-  { label: "Lluvia", cols: [11, 12, 13] },
-  { label: "Granizo", cols: [14, 15, 16] },
+const GROUPS = [
+  { label: "Registro", n: 2 }, { label: "Viento · dirección", n: 3 }, { label: "Viento · velocidad", n: 3 },
+  { label: "Atmósfera", n: 3 }, { label: "Lluvia", n: 3 }, { label: "Granizo", n: 3 },
 ];
-const SHORT = ["fecha y hora","estación","mín","media","máx","mín","media","máx","temp.","humedad","presión","acum.","duración","intens.","acum.","duración","intens."];
-
-const num = (s: string) => parseFloat(s);
+const SHORT = ["fecha y hora", "estación", "mín", "media", "máx", "mín", "media", "máx", "temp.", "humedad", "presión", "acum.", "duración", "intens.", "acum.", "duración", "intens."];
+const STATUS: Record<Status, string> = {
+  pending: "Pendiente", partial: "Parcial", uploaded: "Subido", duplicate: "Ya estaba en la BD", error: "Error",
+};
 const now = () => new Date().toLocaleTimeString("es", { hour12: false });
 
 export default function App() {
-  const [path, setPath] = useState<string | null>(null);
-  const [parsed, setParsed] = useState<ParsedFile | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [items, setItems] = useState<QueueItem[]>([]);
+  const [settings, setSettings] = useState<Settings>({ auto_upload: true, resolution: "hour", watch_dir: null });
   const [db, setDb] = useState<Db>("checking");
-  const [busy, setBusy] = useState<null | "csv" | "db">(null);
-  const [confirm, setConfirm] = useState(false);
+  const [rejected, setRejected] = useState<Rejected[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState(false);
   const [logs, setLogs] = useState<Log[]>([]);
   const [logOpen, setLogOpen] = useState(false);
-  const [drag, setDrag] = useState(false);
+  const [intro, setIntro] = useState(false);
 
-  const log = useCallback((kind: Log["kind"], msg: string) => setLogs((l) => [{ t: now(), kind, msg }, ...l]), []);
-
-  const refreshDb = useCallback(() => {
+  const log = useCallback((kind: Log["kind"], msg: string) => setLogs((l) => [{ t: now(), kind, msg }, ...l].slice(0, 200)), []);
+  const refresh = useCallback(() => api.list().then(setItems), []);
+  const checkDb = useCallback(() => {
     setDb("checking");
-    api.checkDb().then((ok) => setDb(ok ? "online" : "offline")).catch(() => setDb("offline"));
+    api.checkDb().then((o) => setDb(o ? "online" : "offline")).catch(() => setDb("offline"));
   }, []);
-  useEffect(refreshDb, [refreshDb]);
 
-  const load = useCallback(async (p: string) => {
-    setError(null); setParsed(null); setConfirm(false); setPath(p);
+  useEffect(() => {
+    refresh(); checkDb(); api.getSettings().then(setSettings);
+    const un = [api.onQueue(refresh), api.onDb((o) => setDb(o ? "online" : "offline"))];
+    return () => { un.forEach((u) => u.then((f) => f())); };
+  }, [refresh, checkDb]);
+
+  const addPaths = useCallback(async (paths: string[]) => {
+    if (!paths.length) return;
     try {
-      const r = await api.preview(p);
-      setParsed(r);
-      log("info", `${r.file_name}: ${r.rows.length} registros leídos`);
-    } catch (e) {
-      setError(String(e)); log("err", String(e));
-    }
-  }, [log]);
+      const rep = await api.enqueue(paths);
+      for (const a of rep.accepted) {
+        const extra = a.error_count ? ` (${a.error_count} filas descartadas)` : "";
+        log(a.error_count ? "warn" : "info",
+          a.outcome === "unchanged" ? `${a.file_name}: ya estaba en la cola, sin cambios` : `${a.file_name}: ${a.outcome === "merged" ? a.new_rows + " filas nuevas añadidas" : a.rows + " filas en la cola"}${extra}`);
+      }
+      setRejected((r) => [...rep.rejected, ...r]);
+      rep.rejected.forEach((x) => log("err", `${x.name}: ${x.reason}`));
+      refresh();
+    } catch (e) { log("err", String(e)); }
+  }, [log, refresh]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -57,142 +67,183 @@ export default function App() {
       const t = ev.payload.type;
       if (t === "over" || t === "enter") setDrag(true);
       else if (t === "leave") setDrag(false);
-      else if (t === "drop") { setDrag(false); const f = ev.payload.paths[0]; if (f) load(f); }
+      else if (t === "drop") { setDrag(false); addPaths(ev.payload.paths); }
     });
     return () => { un.then((f) => f()); };
-  }, [load]);
+  }, [addPaths]);
 
-  const browse = async () => { const p = await api.pickTxt(); if (p) load(p); };
+  useEffect(() => {
+    if (!selected) { setPreview(null); return; }
+    api.preview(selected).then(setPreview).catch((e) => log("err", String(e)));
+  }, [selected, items, settings.resolution, log]);
 
-  const hasErrors = !!parsed?.issues.some((i) => i.severity === "error");
-  const badLines = useMemo(() => new Set(parsed?.issues.map((i) => i.line)), [parsed]);
-  const stats = useMemo(() => {
-    if (!parsed) return null;
-    const t = parsed.rows.map((r) => num(r[8])).filter((n) => !isNaN(n));
-    const rain = parsed.rows.map((r) => num(r[11])).filter((n) => !isNaN(n));
-    return {
-      tmin: t.length ? Math.min(...t) : NaN, tmax: t.length ? Math.max(...t) : NaN,
-      rain: rain.length ? Math.max(...rain) : NaN,
-    };
-  }, [parsed]);
-
-  const exportCsv = async () => {
-    if (!path || !parsed) return;
-    const dest = await api.pickCsvDest(parsed.file_name);
+  const update = async (patch: Partial<Settings>) => {
+    try { setSettings(await api.setSettings({ ...settings, ...patch })); } catch (e) { log("err", String(e)); }
+  };
+  const flush = async () => {
+    setBusy(true);
+    try {
+      const r = await api.flush();
+      log("ok", r.uploaded.length ? `Enviado: ${r.rows_inserted} filas nuevas en ${r.uploaded.length} archivo(s)` : "No había nada nuevo que enviar");
+      r.failed.forEach(([f, m]) => log("err", `${f}: ${m}`));
+    } catch (e) { log("err", String(e)); setDb("offline"); }
+    setBusy(false); refresh();
+  };
+  const exportCsv = async (f: string) => {
+    const dest = await api.pickCsvDest(f);
     if (!dest) return;
-    setBusy("csv");
-    try { const n = await api.exportCsv(path, dest); log("ok", `CSV generado: ${n} filas → ${dest}`); }
-    catch (e) { log("err", String(e)); setError(String(e)); }
-    setBusy(null);
-  };
-  const uploadDb = async () => {
-    if (!path) return;
-    setConfirm(false); setBusy("db");
-    try { const r = await api.upload(path); log("ok", `${r.file_name}: ${r.rows_inserted} filas insertadas en metrics`); setError(null); }
-    catch (e) { log("err", String(e)); setError(String(e)); }
-    setBusy(null);
+    try { log("ok", `CSV guardado: ${await api.exportCsv(f, dest)} filas → ${dest}`); } catch (e) { log("err", String(e)); }
   };
 
-  const step = !parsed ? 0 : 1;
-  const last = logs[0];
+  const pending = items.filter((i) => i.status === "pending").length;
+  const empty = items.length === 0;
+  const stats = useMemo(() => preview, [preview]);
 
   return (
     <div className="app">
       <header>
         <div className="brand">
-          <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden><circle cx="16" cy="16" r="6" fill="#4FD1C5"/><ellipse cx="16" cy="16" rx="14" ry="5.5" fill="none" stroke="#4FD1C5" strokeWidth="1.4" transform="rotate(-24 16 16)" opacity=".7"/></svg>
-          <div><h1>IGA Meteo Importer</h1><p>Instituto de Geofísica y Astronomía · estación meteorológica</p></div>
+          <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden><circle cx="16" cy="16" r="6" fill="#4FD1C5" /><ellipse cx="16" cy="16" rx="14" ry="5.5" fill="none" stroke="#4FD1C5" strokeWidth="1.4" transform="rotate(-24 16 16)" opacity=".7" /></svg>
+          <div><h1>IGA Meteo Importer <HelpTip k="main" big /></h1><p>Instituto de Geofísica y Astronomía · estación meteorológica</p></div>
         </div>
-        <button className={`dbpill ${db}`} onClick={refreshDb} title="Comprobar conexión">
-          <i /> {db === "online" ? "stations_metrics · conectada" : db === "checking" ? "comprobando…" : "sin conexión a la BD"}
-        </button>
+        <div className="head-right">
+          <button className="ghost small" onClick={() => setIntro(!intro)}>{intro ? "Ocultar guía" : "¿Cómo funciona?"}</button>
+          <span className="with-help">
+            <button className={`dbpill ${db}`} onClick={checkDb} title="Comprobar conexión">
+              <i /> {db === "online" ? "Base de datos conectada" : db === "checking" ? "Comprobando…" : "Sin conexión a la base de datos"}
+            </button>
+            <HelpTip k="db" />
+          </span>
+        </div>
       </header>
 
-      <ol className="journey" aria-label="Pasos">
-        {["Lectura", "Revisión", "Destino"].map((s, i) => (
-          <li key={s} className={i < step ? "done" : i === step ? "now" : ""}>{s}</li>
-        ))}
-      </ol>
+      {(empty || intro) && (
+        <section className="intro" aria-label="Qué hace esta app">
+          <h2>Qué hace esta app</h2>
+          <p>Toma los datos que genera la estación meteorológica y los lleva a la base de datos del instituto. Si en ese momento no hay conexión, <strong>los guarda aquí y los envía solos cuando vuelva</strong>.</p>
+          <ol>{STEPS.map((s) => <li key={s.n}><b>{s.n}</b><div><strong>{s.t}</strong><span>{s.d}</span></div></li>)}</ol>
+        </section>
+      )}
+
+      <section className="toolbar" aria-label="Opciones">
+        <div className="opt">
+          <span className="lbl">Resolución <HelpTip k="resolution" /></span>
+          <div className="seg" role="group" aria-label="Resolución">
+            {(["hour", "original"] as Resolution[]).map((r) => (
+              <button key={r} className={settings.resolution === r ? "on" : ""} aria-pressed={settings.resolution === r} onClick={() => update({ resolution: r })}>
+                {r === "hour" ? "Cada hora" : "Original"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="opt">
+          <span className="lbl">Envío automático <HelpTip k="auto" /></span>
+          <label className="switch">
+            <input type="checkbox" checked={settings.auto_upload} onChange={(e) => update({ auto_upload: e.target.checked })} />
+            <span>{settings.auto_upload ? "Activado" : "Desactivado"}</span>
+          </label>
+        </div>
+        <div className="opt grow">
+          <span className="lbl">Carpeta vigilada <HelpTip k="watch" /></span>
+          <div className="folder">
+            <span className="mono path" title={settings.watch_dir ?? ""}>{settings.watch_dir ?? "Ninguna"}</span>
+            <button className="ghost small" onClick={async () => { const d = await api.pickFolder(); if (d) update({ watch_dir: d }); }}>Elegir…</button>
+            {settings.watch_dir && <button className="ghost small" onClick={() => update({ watch_dir: null })}>Quitar</button>}
+          </div>
+        </div>
+        <div className="opt">
+          <span className="lbl">&nbsp;<HelpTip k="flush" /></span>
+          <button className="cta" disabled={busy || pending === 0} onClick={flush}>
+            {busy ? "Enviando…" : `Enviar pendientes${pending ? ` (${pending})` : ""}`}
+          </button>
+        </div>
+      </section>
 
       <main>
-        {!parsed ? (
-          <section className={`drop ${drag ? "over" : ""}`} onClick={browse} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && browse()}>
-            <svg viewBox="0 0 64 64" width="64" height="64" aria-hidden><path d="M8 44c8-6 12 6 20 0s12-6 20 0 8 6 8 6" fill="none" stroke="#4FD1C5" strokeWidth="2.5" strokeLinecap="round"/><path d="M8 32c8-6 12 6 20 0s12-6 20 0 8 6 8 6" fill="none" stroke="#4FD1C5" strokeWidth="2.5" strokeLinecap="round" opacity=".5"/><path d="M8 20c8-6 12 6 20 0s12-6 20 0 8 6 8 6" fill="none" stroke="#4FD1C5" strokeWidth="2.5" strokeLinecap="round" opacity=".25"/></svg>
-            <h2>Suelta aquí el archivo diario de la estación</h2>
-            <p>Formato <code>AAAA-MM-DD.txt</code> · o <u>examinar en el equipo</u></p>
-            {error && <p className="msg err" role="alert">{error}</p>}
+        <section
+          className={`drop ${drag ? "over" : ""} ${empty ? "big" : ""}`}
+          onClick={async () => addPaths(await api.pickFiles())}
+          role="button" tabIndex={0}
+          onKeyDown={async (e) => { if (e.key === "Enter") addPaths(await api.pickFiles()); }}
+        >
+          <div className="drop-text">
+            <h2>Suelta aquí los archivos de la estación <HelpTip k="drop" /></h2>
+            <p>Archivos <code>AAAA-MM-DD.txt</code> o un <code>.csv</code> · o <u>examinar en el equipo</u></p>
+          </div>
+        </section>
+
+        {rejected.length > 0 && (
+          <section className="rejected" aria-label="Archivos rechazados">
+            <div className="sec-title"><h3>Archivos rechazados <HelpTip k="rejected" /></h3><button className="ghost small" onClick={() => setRejected([])}>Descartar avisos</button></div>
+            {rejected.map((r, i) => (
+              <details key={i} className="msg err" open={i === 0}>
+                <summary><strong>{r.name}</strong> — {r.reason}</summary>
+                {r.issues.length > 1 && <ul>{r.issues.slice(0, 8).map((x, k) => <li key={k}>{x.line ? `Línea ${x.line}: ` : ""}{x.message}</li>)}</ul>}
+              </details>
+            ))}
           </section>
-        ) : (
-          <>
-            <section className="file">
-              <div>
-                <span className="eyebrow">Archivo</span>
-                <h2 className="mono">{parsed.file_name}</h2>
-              </div>
-              <dl>
-                <div><dt>Registros</dt><dd className="mono">{parsed.rows.length}</dd></div>
-                <div><dt>Temperatura</dt><dd className="mono">{isNaN(stats!.tmin) ? "—" : `${stats!.tmin} – ${stats!.tmax} °C`}</dd></div>
-                <div><dt>Lluvia acum.</dt><dd className="mono">{isNaN(stats!.rain) ? "—" : stats!.rain}</dd></div>
-              </dl>
-              <button className="ghost" onClick={browse}>Cambiar archivo</button>
-            </section>
+        )}
 
-            {parsed.issues.length > 0 && (
-              <section className={`msg ${hasErrors ? "err" : "warn"}`} role="alert">
-                <strong>{hasErrors ? "Hay filas con errores: no se podrá subir a la BD." : "Avisos"}</strong>
-                <ul>{parsed.issues.slice(0, 5).map((i, k) => <li key={k}>Línea {i.line}: {i.message}</li>)}</ul>
-                {parsed.issues.length > 5 && <span>y {parsed.issues.length - 5} más…</span>}
-              </section>
+        {!empty && (
+          <section className="queue" aria-label="Cola de envío">
+            <div className="sec-title"><h3>Cola de envío <HelpTip k="queue" /></h3><span className="mut">{items.length} día(s) · {pending} pendiente(s)</span></div>
+            <ul>
+              {items.map((i) => (
+                <li key={i.file_name} className={selected === i.file_name ? "sel" : ""}>
+                  <button className="rowmain" onClick={() => setSelected(selected === i.file_name ? null : i.file_name)} aria-expanded={selected === i.file_name}>
+                    <span className="mono date">{i.date}</span>
+                    <span className="chip src">{i.source.toUpperCase()}</span>
+                    <span className="mut">{i.rows.toLocaleString("es")} filas</span>
+                    <span className={`chip st ${i.status}`}>{STATUS[i.status]}</span>
+                    {i.error_count > 0 && <span className="chip warnchip">{i.error_count} descartadas</span>}
+                    <span className="msgtxt mut">{i.message}</span>
+                  </button>
+                  <span className="acts">
+                    <button className="ghost small" onClick={() => exportCsv(i.file_name)}>Guardar CSV</button>
+                    {(i.status === "error" || i.status === "duplicate") && <button className="ghost small" onClick={() => api.retry(i.file_name)}>Reintentar</button>}
+                    <button className="ghost small" onClick={() => { api.remove(i.file_name); if (selected === i.file_name) setSelected(null); }} aria-label={`Quitar ${i.file_name}`}>Quitar</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {stats && (
+          <section className="detail" aria-label="Vista previa">
+            <div className="sec-title">
+              <h3>Vista previa · <span className="mono">{stats.file_name}</span> <HelpTip k="preview" /></h3>
+              <span className="mut">
+                {stats.rows_total.toLocaleString("es")} registros → {stats.rows_out.toLocaleString("es")} a enviar
+                {stats.temp_min != null && ` · ${stats.temp_min}–${stats.temp_max} °C`}
+              </span>
+            </div>
+            {stats.notes.map((n, i) => <p key={i} className="msg warn">{n}</p>)}
+            {stats.issues.length > 0 && (
+              <details className="msg warn">
+                <summary><strong>Avisos y filas descartadas ({stats.issues.length})</strong> <HelpTip k="issues" /></summary>
+                <ul>{stats.issues.slice(0, 10).map((x, k) => <li key={k}>{x.line ? `Línea ${x.line}: ` : ""}{x.message}</li>)}</ul>
+              </details>
             )}
-
-            <section className="table-wrap" tabIndex={0} aria-label="Vista previa del CSV">
+            <div className="table-wrap" tabIndex={0} aria-label="Tabla de vista previa">
               <table>
                 <thead>
-                  <tr>{GROUPS.map((g) => <th key={g.label} colSpan={g.cols.length} className="grp">{g.label}</th>)}</tr>
-                  <tr>{SHORT.map((s, i) => <th key={i} title={COLUMNS[i]}>{s}</th>)}</tr>
+                  <tr>{GROUPS.map((g) => <th key={g.label} colSpan={g.n} className="grp">{g.label}</th>)}</tr>
+                  <tr>{SHORT.map((s, i) => <th key={i}>{s}</th>)}</tr>
                 </thead>
-                <tbody>
-                  {parsed.rows.slice(0, 50).map((r, i) => (
-                    <tr key={i} className={badLines.has(i + 1) ? "bad" : ""}>
-                      {r.slice(0, 17).map((c, j) => <td key={j} className="mono">{c}</td>)}
-                    </tr>
-                  ))}
-                </tbody>
+                <tbody>{stats.preview.map((r, i) => <tr key={i}>{r.slice(0, 17).map((c, j) => <td key={j} className="mono">{c}</td>)}</tr>)}</tbody>
               </table>
-              {parsed.rows.length > 50 && <p className="more">Mostrando 50 de {parsed.rows.length} filas</p>}
-            </section>
-
-            <section className="actions">
-              <article className="card">
-                <h3>Generar CSV</h3>
-                <p>Guarda <span className="mono">{parsed.file_name.replace(".txt", ".csv")}</span> en el equipo, listo para importar a mano.</p>
-                <button className="secondary" disabled={!!busy} onClick={exportCsv}>{busy === "csv" ? "Generando…" : "Guardar CSV…"}</button>
-              </article>
-              <article className="card primary">
-                <h3>Subir a la base de datos</h3>
-                <p>Inserta {parsed.rows.length} filas en <span className="mono">metrics</span> y registra el archivo. Todo o nada.</p>
-                {!confirm ? (
-                  <button className="cta" disabled={!!busy || hasErrors || db !== "online"} onClick={() => setConfirm(true)}>
-                    {db !== "online" ? "BD no disponible" : "Subir…"}
-                  </button>
-                ) : (
-                  <div className="confirm">
-                    <button className="cta" disabled={!!busy} onClick={uploadDb}>Confirmar subida</button>
-                    <button className="ghost" onClick={() => setConfirm(false)}>Cancelar</button>
-                  </div>
-                )}
-                {busy === "db" && <div className="bar" role="progressbar" aria-label="Subiendo"><i /></div>}
-              </article>
-            </section>
-            {error && <p className="msg err" role="alert">{error}</p>}
-          </>
+              {stats.rows_out === 0 && <p className="more">Todavía no hay horas completas para mostrar.</p>}
+            </div>
+          </section>
         )}
       </main>
 
       <footer>
         <button className="logbtn" onClick={() => setLogOpen(!logOpen)} aria-expanded={logOpen}>
-          Registro de actividad {last && <span className={`mono ${last.kind}`}>· {last.t} {last.msg}</span>}
+          Registro de actividad {logs[0] && <span className={`mono ${logs[0].kind}`}>· {logs[0].t} {logs[0].msg}</span>}
         </button>
+        <HelpTip k="log" />
         {logOpen && <ul className="log mono">{logs.length ? logs.map((l, i) => <li key={i} className={l.kind}>{l.t}  {l.msg}</li>) : <li>Sin actividad</li>}</ul>}
       </footer>
     </div>
