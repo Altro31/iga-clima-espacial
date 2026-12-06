@@ -16,23 +16,39 @@ const mk = (date: string, status: QueueItem["status"], extra: Partial<QueueItem>
   inserted: 0, skipped: 0, error_count: 0, warning_count: 0, issues: [], ...extra,
 });
 
+// Archivos reales elegidos/soltados en el navegador (el navegador no expone rutas, así que se indexan por nombre).
+const files = new Map<string, File>();
+export const registerFiles = (list: File[]): string[] => list.map((f) => { files.set(f.name, f); return f.name; });
+
+const pickFromBrowser = () => new Promise<string[]>((resolve) => {
+  const input = document.createElement("input");
+  input.type = "file"; input.multiple = true; input.accept = ".txt,.csv";
+  input.onchange = () => resolve(registerFiles(Array.from(input.files ?? [])));
+  input.addEventListener("cancel", () => resolve([]));
+  input.click();
+});
+
 export const mockApi: Api = {
-  pickFiles: async () => ["/demo/2021-10-18.txt", "/demo/2021-10-19.txt", "/demo/datos.csv", "/demo/notas.pdf"],
-  pickFolder: async () => "/datos/estacion",
+  pickFiles: pickFromBrowser,
+  // El navegador no puede dar una ruta real: se pide escribirla.
+  pickFolder: async () => window.prompt("Ruta de la carpeta vigilada (en el navegador no se puede explorar):", "")?.trim() || null,
   pickCsvDest: async () => "/demo/out.csv",
   enqueue: async (paths): Promise<EnqueueReport> => {
     const rep: EnqueueReport = { accepted: [], rejected: [] };
     for (const p of paths) {
       const name = p.split("/").pop()!;
-      if (name.endsWith(".pdf")) rep.rejected.push({ name, reason: "Solo se aceptan archivos .txt de la estación o .csv.", issues: [] });
-      else if (name === "datos.csv") rep.rejected.push({ name, reason: "Faltan columnas obligatorias: temperature, humidity, pressure.", issues: [{ line: 0, severity: "error", code: "MISSING_COLUMN", message: "Faltan columnas obligatorias: temperature, humidity, pressure." }] });
+      const text = await files.get(name)?.text().catch(() => "") ?? "";
+      const nLines = text ? text.split(/\r?\n/).filter(Boolean).length : 17280;
+      if (!/\.(txt|csv)$/i.test(name)) rep.rejected.push({ name, reason: "Solo se aceptan archivos .txt de la estación o .csv.", issues: [] });
+      else if (name.toLowerCase().endsWith(".csv") && text && !/temperature/i.test(text.split(/\r?\n/)[0]))
+        rep.rejected.push({ name, reason: "Faltan columnas obligatorias: temperature, humidity, pressure.", issues: [{ line: 0, severity: "error", code: "MISSING_COLUMN", message: "Faltan columnas obligatorias: temperature, humidity, pressure." }] });
       else {
-        const date = name.replace(".txt", "");
+        const date = name.replace(/\.(txt|csv)$/i, "");
         if (!items.find((i) => i.date === date)) items.push(mk(date, "pending", date.endsWith("19") ? { warning_count: 1, error_count: 2, issues: [
           { line: 0, severity: "warning", code: "NUL_BYTES", message: "El archivo tenía 294 caracteres vacíos (corrupción, por ejemplo por un corte eléctrico); se ignoraron." },
           { line: 2857, severity: "error", code: "WRONG_FIELD_COUNT", message: "Línea descartada: la línea está incompleta o dañada (tiene 3 campos y se esperaban 18)." },
         ] } : {}));
-        rep.accepted.push({ file_name: name, rows: 17280, outcome: "added", new_rows: 17280, error_count: 0, warning_count: 0 });
+        rep.accepted.push({ file_name: name, rows: nLines, outcome: "added", new_rows: 17280, error_count: 0, warning_count: 0 });
       }
     }
     notify();

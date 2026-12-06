@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Api, inTauri, realApi, Rejected, Preview, QueueItem, Resolution, Settings, Status } from "./api";
-import { mockApi } from "./mock";
+import { mockApi, registerFiles } from "./mock";
 import HelpTip from "./HelpTip";
 import { STEPS } from "./help";
 
@@ -163,6 +163,9 @@ export default function App() {
         <section
           className={`drop ${drag ? "over" : ""} ${empty ? "big" : ""}`}
           onClick={async () => addPaths(await api.pickFiles())}
+          onDragOver={inTauri ? undefined : (e) => { e.preventDefault(); setDrag(true); }}
+          onDragLeave={inTauri ? undefined : () => setDrag(false)}
+          onDrop={inTauri ? undefined : (e) => { e.preventDefault(); setDrag(false); addPaths(registerFiles(Array.from(e.dataTransfer.files))); }}
           role="button" tabIndex={0}
           onKeyDown={async (e) => { if (e.key === "Enter") addPaths(await api.pickFiles()); }}
         >
