@@ -29,7 +29,7 @@ jobs:
           - { platform: ubuntu-22.04, args: "" }
           - { platform: windows-latest, args: "" }
           - { platform: macos-latest, args: "--target aarch64-apple-darwin" }
-          - { platform: macos-13, args: "--target x86_64-apple-darwin" }
+          - { platform: macos-15-intel, args: "--target x86_64-apple-darwin" }
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
