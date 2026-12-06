@@ -60,6 +60,47 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: app
 
+      - name: Sincronizar versión con el tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const tag = process.env.REF_NAME;
+          if (!/^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(tag)) {
+            console.error(`El tag "${tag}" no cumple semver (vX.Y.Z)`);
+            process.exit(1);
+          }
+          // WiX (MSI): el pre-release debe ser solo numerico (X.Y.Z-N, N <= 65535)
+          const pre = tag.match(/-(.*)$/);
+          if (pre && (!/^[0-9]+$/.test(pre[1]) || Number(pre[1]) > 65535)) {
+            console.error(`El tag "${tag}" no es valido para MSI/WiX: el pre-release debe ser numerico (0-65535), p.ej. v1.0.0-1`);
+            process.exit(1);
+          }
+          const version = tag.replace(/^v/, '');
+          const edit = (file, re, label) => {
+            const src = fs.readFileSync(file, 'utf8');
+            if (!re.test(src)) {
+              console.error(`No se encontró ${label} en ${file}`);
+              process.exit(1);
+            }
+            fs.writeFileSync(file, src.replace(re, `$1${version}$2`));
+            console.log(`${file}: ${label} -> ${version}`);
+          };
+          const json = /("version"\s*:\s*")[^"]*(")/;
+          // version = "..." dentro de [package] (sin cruzar a otra sección)
+          const pkg = /(\[package\](?:(?!\r?\n\[)[\s\S])*?\r?\nversion\s*=\s*")[^"]*(")/;
+          edit('app/package.json', json, 'version');
+          edit('app/src-tauri/tauri.conf.json', json, 'version');
+          edit('app/src-tauri/Cargo.toml', pkg, '[package] version');
+          edit('app/core/Cargo.toml', pkg, '[package] version');
+          for (const name of ['iga-meteo-importer', 'iga-core']) {
+            edit('app/Cargo.lock', new RegExp(`(name = "${name}"\\r?\\nversion = ")[^"]*(")`), `lock ${name}`);
+          }
+          EOF
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
