@@ -48,16 +48,8 @@ fn fmt(v: f64, dec: usize, width_dir: bool) -> String {
     }
 }
 
-/// Resume a una fila por hora. `now` = "AAAA-MM-DD HH:MM:SS" local. La hora en
-/// curso (y las futuras) no se incluyen. Una hora pasada se da por completa solo si
-/// sus muestras llegan al final, hay datos posteriores o ya pasó su día: así un
-/// archivo a medias no sube un promedio parcial que luego no se puede corregir.
-pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
-    let mut groups: BTreeMap<(String, String), Vec<&Row>> = BTreeMap::new();
-    for r in rows {
-        groups.entry((r[0][..13].to_string(), r[1].clone())).or_default().push(r);
-    }
-    // Paso típico entre muestras (mediana), para detectar horas con huecos.
+/// Paso típico entre muestras (mediana), para detectar horas con huecos.
+fn typical_step(rows: &[Row]) -> u32 {
     let mut deltas: Vec<u32> = Vec::new();
     let mut prev: Option<(&str, u32)> = None;
     for r in rows {
@@ -70,7 +62,41 @@ pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
         prev = Some((&r[0][..10], t));
     }
     deltas.sort_unstable();
-    let step = deltas.get(deltas.len() / 2).copied().unwrap_or(5).max(1);
+    deltas.get(deltas.len() / 2).copied().unwrap_or(5).max(1)
+}
+
+/// La fila que resume las muestras `g` de una hora y estación.
+fn summarize_hour(hour: &str, station: &str, g: &[&Row]) -> Row {
+    let col = |c: usize| -> Vec<f64> { g.iter().filter_map(|r| r[c].parse::<f64>().ok()).collect() };
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let mut row: Row = vec![format!("{hour}:00:00"), station.to_string()];
+    for (i, spec) in SPECS.iter().enumerate() {
+        let v = col(2 + i);
+        let (value, dir) = match spec.key {
+            "Dn" | "Sn" => (v.iter().cloned().fold(f64::INFINITY, f64::min), spec.key == "Dn"),
+            "Dx" | "Sx" => (v.iter().cloned().fold(f64::NEG_INFINITY, f64::max), spec.key == "Dx"),
+            "Dm" => (circular_mean(&v), true),
+            // Los contadores (lluvia/granizo y sus duraciones) se reinician en cada
+            // mensaje de la estación: el total de la hora es la suma. (Supuesto a confirmar.)
+            "Rc" | "Rd" | "Hc" | "Hd" => (v.iter().sum(), false),
+            _ => (mean(&v), false),
+        };
+        row.push(fmt(value, spec.dec, dir));
+    }
+    row.push(g[0][17].clone());
+    row
+}
+
+/// Resume a una fila por hora. `now` = "AAAA-MM-DD HH:MM:SS" local. La hora en
+/// curso (y las futuras) no se incluyen. Una hora pasada se da por completa solo si
+/// sus muestras llegan al final, hay datos posteriores o ya pasó su día: así un
+/// archivo a medias no sube un promedio parcial que luego no se puede corregir.
+pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
+    let mut groups: BTreeMap<(String, String), Vec<&Row>> = BTreeMap::new();
+    for r in rows {
+        groups.entry((r[0][..13].to_string(), r[1].clone())).or_default().push(r);
+    }
+    let step = typical_step(rows);
     let expected = (3600 / step) as usize;
 
     let now_hour = now.get(..13).unwrap_or("9999-99-99 99");
@@ -90,24 +116,7 @@ pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
         if g.len() * 10 < expected * 9 {
             notes.push(format!("{}:00 tiene {} de {} muestras posibles", hour, g.len(), expected));
         }
-        let col = |c: usize| -> Vec<f64> { g.iter().filter_map(|r| r[c].parse::<f64>().ok()).collect() };
-        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-        let mut row: Row = vec![format!("{hour}:00:00"), station.clone()];
-        for (i, spec) in SPECS.iter().enumerate() {
-            let v = col(2 + i);
-            let (value, dir) = match spec.key {
-                "Dn" | "Sn" => (v.iter().cloned().fold(f64::INFINITY, f64::min), spec.key == "Dn"),
-                "Dx" | "Sx" => (v.iter().cloned().fold(f64::NEG_INFINITY, f64::max), spec.key == "Dx"),
-                "Dm" => (circular_mean(&v), true),
-                // Los contadores (lluvia/granizo y sus duraciones) se reinician en cada
-                // mensaje de la estación: el total de la hora es la suma. (Supuesto a confirmar.)
-                "Rc" | "Rd" | "Hc" | "Hd" => (v.iter().sum(), false),
-                _ => (mean(&v), false),
-            };
-            row.push(fmt(value, spec.dec, dir));
-        }
-        row.push(g[0][17].clone());
-        out.push(row);
+        out.push(summarize_hour(hour, station, g));
     }
     Aggregated { rows: out, open_hour, notes }
 }

@@ -114,35 +114,11 @@ fn normalize_number(s: &str, comma_decimal_ok: bool) -> Option<String> {
     if is_plain_number(&t) { Some(t) } else { None }
 }
 
-pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rejection> {
-    let rej = |code: &str, msg: &str| Rejection::simple(code, msg);
-    if bytes.is_empty() {
-        return Err(rej("EMPTY", "El archivo está vacío."));
-    }
-    if bytes.iter().filter(|b| **b == 0).count() > 0 {
-        return Err(rej("NOT_TEXT", "No parece un CSV: contiene datos binarios."));
-    }
-    let text = match std::str::from_utf8(bytes) {
-        Ok(t) => t,
-        Err(_) => return Err(rej("NOT_UTF8", "El texto no está en UTF-8. Guárdalo como «CSV UTF-8» y vuelve a intentarlo.")),
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let lines: Vec<(usize, &str)> = text.lines().enumerate().map(|(i, l)| (i + 1, l.trim())).filter(|(_, l)| !l.is_empty()).collect();
-    if lines.is_empty() {
-        return Err(rej("EMPTY", "El archivo no tiene ninguna fila."));
-    }
-    let just: Vec<&str> = lines.iter().map(|(_, l)| *l).collect();
-    let delim = detect_delimiter(&just);
-    let first = split_line(lines[0].1, delim);
-    if first.len() < 2 {
-        return Err(rej("NOT_CSV", "No se reconoce el separador de columnas (se esperaba coma, punto y coma o tabulador)."));
-    }
-    let comma_dec = delim != ',';
-
+/// Qué es cada columna (posición en el CSV → índice destino) y en qué línea empiezan los datos.
+fn read_header(first: &[String], log: &mut IssueLog) -> Result<(Vec<Option<usize>>, usize), Rejection> {
     // ¿Hay cabecera? Si la primera celda no es una fecha, sí.
     let has_header = normalize_datetime(&first[0]).is_none();
-    let map: Vec<Option<usize>>; // posición de columna del CSV → índice destino
-    let mut log = IssueLog::default();
+    let map: Vec<Option<usize>>;
     let data_start;
     if has_header {
         map = first.iter().map(|h| column_index(h)).collect();
@@ -171,54 +147,90 @@ pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rej
         }
         map = (0..first.len()).map(Some).collect();
     }
+    Ok((map, data_start))
+}
+
+/// Convierte las celdas de la línea `ln` en una fila; si no sirve, anota por qué.
+fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool, log: &mut IssueLog) -> Option<Row> {
+    if cells.len() != map.len() {
+        log.push(Issue::new(ln, Severity::Error, "WRONG_FIELD_COUNT", format!("Fila {ln} descartada: tiene {} columnas y se esperaban {}.", cells.len(), map.len())));
+        return None;
+    }
+    let mut dst: Vec<Option<&str>> = vec![None; 18];
+    for (c, m) in cells.iter().zip(map) {
+        if let Some(i) = m { dst[*i] = Some(c.as_str()); }
+    }
+    let mut row: Row = vec![String::new(); 18];
+    let mut ok = true;
+    let fail = |code: &str, msg: String, log: &mut IssueLog, ok: &mut bool| {
+        log.push(Issue::new(ln, Severity::Error, code, format!("Fila {ln} descartada: {msg}")));
+        *ok = false;
+    };
+    match dst[0].and_then(normalize_datetime) {
+        Some(dt) => row[0] = dt,
+        None => fail("BAD_DATE", format!("la fecha «{}» no se entiende (usa AAAA-MM-DD HH:MM:SS).", dst[0].unwrap_or("")), log, &mut ok),
+    }
+    row[1] = match dst[1] {
+        Some(s) if !s.is_empty() => {
+            if is_valid_station(s) { s.to_string() } else { fail("BAD_STATION", format!("la estación «{s}» tiene caracteres no permitidos."), log, &mut ok); String::new() }
+        }
+        _ => STATION_ID.to_string(),
+    };
+    for (i, spec) in SPECS.iter().enumerate() {
+        let raw = dst[2 + i].unwrap_or("");
+        if raw.is_empty() {
+            fail("EMPTY_VALUE", format!("falta el valor de {}.", spec.label), log, &mut ok);
+            continue;
+        }
+        match normalize_number(raw, comma_dec) {
+            Some(n) => {
+                let v: f64 = n.parse().unwrap();
+                if let Some(m) = check_range(i, v) {
+                    fail("OUT_OF_RANGE", format!("{m}."), log, &mut ok);
+                } else {
+                    row[2 + i] = n;
+                }
+            }
+            None => fail("BAD_NUMBER", format!("{}: «{raw}» no es un número.", spec.label), log, &mut ok),
+        }
+    }
+    ok.then_some(row)
+}
+
+pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rejection> {
+    let rej = |code: &str, msg: &str| Rejection::simple(code, msg);
+    if bytes.is_empty() {
+        return Err(rej("EMPTY", "El archivo está vacío."));
+    }
+    if bytes.iter().filter(|b| **b == 0).count() > 0 {
+        return Err(rej("NOT_TEXT", "No parece un CSV: contiene datos binarios."));
+    }
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(_) => return Err(rej("NOT_UTF8", "El texto no está en UTF-8. Guárdalo como «CSV UTF-8» y vuelve a intentarlo.")),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<(usize, &str)> = text.lines().enumerate().map(|(i, l)| (i + 1, l.trim())).filter(|(_, l)| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return Err(rej("EMPTY", "El archivo no tiene ninguna fila."));
+    }
+    let just: Vec<&str> = lines.iter().map(|(_, l)| *l).collect();
+    let delim = detect_delimiter(&just);
+    let first = split_line(lines[0].1, delim);
+    if first.len() < 2 {
+        return Err(rej("NOT_CSV", "No se reconoce el separador de columnas (se esperaba coma, punto y coma o tabulador)."));
+    }
+    let comma_dec = delim != ',';
+
+    let mut log = IssueLog::default();
+    let (map, data_start) = read_header(&first, &mut log)?;
 
     let mut days: BTreeMap<String, BTreeMap<String, Row>> = BTreeMap::new();
     let mut dup = 0usize;
     for (ln, line) in &lines[data_start..] {
-        let cells = split_line(line, delim);
-        if cells.len() != map.len() {
-            log.push(Issue::new(*ln, Severity::Error, "WRONG_FIELD_COUNT", format!("Fila {ln} descartada: tiene {} columnas y se esperaban {}.", cells.len(), map.len())));
+        let Some(mut row) = parse_row(*ln, &split_line(line, delim), &map, comma_dec, &mut log) else {
             continue;
-        }
-        let mut dst: Vec<Option<&str>> = vec![None; 18];
-        for (c, m) in cells.iter().zip(&map) {
-            if let Some(i) = m { dst[*i] = Some(c.as_str()); }
-        }
-        let mut row: Row = vec![String::new(); 18];
-        let mut ok = true;
-        let fail = |code: &str, msg: String, log: &mut IssueLog, ok: &mut bool| {
-            log.push(Issue::new(*ln, Severity::Error, code, format!("Fila {ln} descartada: {msg}")));
-            *ok = false;
         };
-        match dst[0].and_then(normalize_datetime) {
-            Some(dt) => row[0] = dt,
-            None => fail("BAD_DATE", format!("la fecha «{}» no se entiende (usa AAAA-MM-DD HH:MM:SS).", dst[0].unwrap_or("")), &mut log, &mut ok),
-        }
-        row[1] = match dst[1] {
-            Some(s) if !s.is_empty() => {
-                if is_valid_station(s) { s.to_string() } else { fail("BAD_STATION", format!("la estación «{s}» tiene caracteres no permitidos."), &mut log, &mut ok); String::new() }
-            }
-            _ => STATION_ID.to_string(),
-        };
-        for (i, spec) in SPECS.iter().enumerate() {
-            let raw = dst[2 + i].unwrap_or("");
-            if raw.is_empty() {
-                fail("EMPTY_VALUE", format!("falta el valor de {}.", spec.label), &mut log, &mut ok);
-                continue;
-            }
-            match normalize_number(raw, comma_dec) {
-                Some(n) => {
-                    let v: f64 = n.parse().unwrap();
-                    if let Some(m) = check_range(i, v) {
-                        fail("OUT_OF_RANGE", format!("{m}."), &mut log, &mut ok);
-                    } else {
-                        row[2 + i] = n;
-                    }
-                }
-                None => fail("BAD_NUMBER", format!("{}: «{raw}» no es un número.", spec.label), &mut log, &mut ok),
-            }
-        }
-        if !ok { continue; }
         let date = row[0][..10].to_string();
         row[17] = format!("{date}.txt");
         let day = days.entry(date).or_default();
