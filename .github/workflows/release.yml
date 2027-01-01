@@ -1,7 +1,7 @@
 name: Release
 
 # Un tag `v*` o una ejecución manual publican un release con todas las plataformas.
-# En un PR solo se compila y se guardan los paquetes como artefactos.
+# En un PR solo corren las pruebas.
 on:
   push:
     tags: ["v*"]
@@ -42,6 +42,7 @@ jobs:
 
   build:
     needs: test
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
