@@ -13,7 +13,7 @@ export function createImporter() {
   const queue = createQueue(settings, log);
   const connection = createConnection();
   const imports = createImports(queue, log);
-  const sync = createSync(connection, queue, log);
+  const sync = createSync(connection, queue, imports, log);
   const updates = createUpdates(log);
   return { log, settings, queue, connection, imports, sync, updates };
 }

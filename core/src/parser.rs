@@ -101,7 +101,7 @@ pub fn parse_bytes(file_name: &str, bytes: &[u8]) -> Result<ParsedFile, Rejectio
                     by_time.insert(row[0].clone(), row);
                 }
             }
-            Err((code, msg)) => log.push(Issue::new(i + 1, Severity::Error, code, format!("Línea descartada: {msg}."))),
+            Err((code, msg)) => log.push(Issue::new(i + 1, Severity::Error, code, format!("{msg}."))),
         }
     }
     if dup > 0 {
@@ -177,6 +177,28 @@ mod tests {
         assert_eq!(p.error_count, 1);
         assert_eq!(p.rows.len(), REAL.lines().count());
         assert!(p.issues[0].message.contains("incompleta"));
+    }
+
+    #[test]
+    fn lines_with_the_same_reason_are_grouped() {
+        let l = REAL.lines().next().unwrap();
+        let cut = "2021-10-16,19:57:30,\n";
+        let p = parse("2021-10-16.txt", &format!("{l}\n{cut}{cut}{cut}{l}\n{cut}")).unwrap();
+        assert_eq!(p.error_count, 4);
+        let dropped: Vec<&Issue> = p.issues.iter().filter(|i| i.code == "WRONG_FIELD_COUNT").collect();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].lines, [(2, 4), (6, 6)]);
+
+        // lo que quedó en la cola línea a línea se agrupa igual
+        let saved = |n: usize| {
+            let mut i = Issue::new(n, Severity::Error, "X", "Línea descartada: rota.");
+            i.lines.clear();
+            i
+        };
+        let old = group_issues(vec![saved(7), saved(8)]);
+        assert_eq!((old.len(), old[0].message.as_str()), (1, "rota."));
+        assert_eq!(old[0].lines, [(7, 8)]);
+        assert_eq!(group_issues(old.clone()), old);
     }
 
     #[test]

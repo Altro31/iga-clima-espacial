@@ -19,7 +19,7 @@ fn pick(runtime: Option<String>, built_in: Option<&str>) -> Result<String, Strin
     runtime
         .filter(|url| !url.is_empty())
         .or_else(|| built_in.filter(|url| !url.is_empty()).map(str::to_owned))
-        .ok_or_else(|| "no configuradas".to_string())
+        .ok_or_else(|| "falta IGA_DATABASE_URL".to_string())
 }
 
 #[cfg(test)]

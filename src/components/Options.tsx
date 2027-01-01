@@ -42,7 +42,7 @@ export default function Options(props: { settings: SettingsStore; queue: Queue; 
         </Field>
 
         <If when={platform.desktop}>
-          <WatchFolder settings={props.settings} />
+          <WatchFolder settings={props.settings} unreadable={props.sync.unreadableFolder()} />
         </If>
 
         <View class="gap-2">

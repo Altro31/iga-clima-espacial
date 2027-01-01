@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import { Importer } from "iga-native";
 
 export type Severity = "warning" | "error";
-export interface Issue { line: number; severity: Severity; code: string; message: string }
+export interface Issue { line: number; severity: Severity; code: string; message: string; lines: [number, number][] }
 export type Status = "pending" | "partial" | "uploaded" | "duplicate" | "error";
 export interface QueueItem {
   file_name: string; date: string; rows: number; status: Status; message: string; source: string;
@@ -30,7 +30,11 @@ export const preview = (file: string) => Importer.preview(file) as Promise<Previ
 export const flush = () => Importer.flush() as Promise<FlushReport>;
 export const settings = () => Importer.settings() as Promise<Settings>;
 export const setSettings = (next: Settings) => Importer.setSettings(next) as Promise<Settings>;
-export const tick = () => Importer.tick() as Promise<{ online: boolean; changed: boolean }>;
+export interface Tick {
+  online: boolean; error: string | null; changed: boolean;
+  files: EnqueueReport; watch_unavailable: string | null;
+}
+export const tick = () => Importer.tick() as Promise<Tick>;
 export const checkDb = () => Importer.checkDb();
 export const retry = (file: string) => Importer.retry(file);
 export const remove = (file: string) => Importer.remove(file);
