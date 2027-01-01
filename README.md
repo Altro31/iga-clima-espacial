@@ -9,10 +9,21 @@ App en [Native Shell](https://nsh.dev) (NSH 0.12) que lleva los datos de la esta
 - **Ayuda:** icono «?» en cada sección y guía «¿Cómo funciona?».
 - **Interfaz:** TSX de NSH con las vistas nativas de cada sistema (sin webview), colores en `theme.json`.
 
-## Estructura
-- `core/` – parser, CSV, agregación, cola, subida (Rust, probado sin interfaz).
-- `ext/iga-native/` – puente entre la interfaz y el núcleo. `src/credentials.rs` es el punto opaco de credenciales (referencia: variable `IGA_DATABASE_URL`).
-- `App.tsx` y `src/` – interfaz (`src/help.ts` contiene todos los textos de ayuda).
+## Arquitectura
+Cada capa solo usa las de debajo:
+
+| Dónde | Qué va |
+|---|---|
+| `App.tsx` | Monta la ventana y coloca las secciones. Nada más. |
+| `src/components/` | Una sección o pieza de la app por archivo. Reciben datos y funciones por `props`. |
+| `src/components/ui/` | Controles genéricos (botón, tarjeta, campo, selector…), sin estado de la app. |
+| `src/state/` | Lógica reutilizable sin vistas: `createQueue`, `createSettings`… `createImporter` las reúne una sola vez. |
+| `src/lib/` | Funciones puras. |
+| `src/api.ts` | Único módulo que importa `iga-native`. |
+| `ext/iga-native/` | Puente: solo expone la API a la interfaz (y lo propio del sistema: carpeta vigilada, compartir). `src/credentials.rs` es el punto opaco de credenciales (referencia: variable `IGA_DATABASE_URL`). |
+| `core/` | Las reglas: parser, CSV, agregación, cola, ajustes, vista previa y subida. Rust sin interfaz. |
+
+Para algo nuevo: la regla en `core/`, su llamada en `ext` y `src/api.ts`, su estado en `src/state/` y su vista en `src/components/`. Antes de escribir un control, mira `nsh/base` y `src/components/ui/`. Los textos de ayuda están en `src/help.ts`.
 
 ## Desarrollo
 Requiere [`nsh` 0.12](https://nsh.dev/docs/installation), Rust y las herramientas de cada plataforma (en Linux, `libgtk-4-dev clang`).
