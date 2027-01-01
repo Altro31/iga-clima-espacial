@@ -62,3 +62,17 @@ pub async fn do_flush(st: &State) -> Result<JsonValue, String> {
         .map_err(err)?;
     json(rep)
 }
+
+#[cfg(test)]
+impl State {
+    /// Un estado suelto, sin la carpeta de datos de la app.
+    pub fn in_memory() -> Self {
+        Self {
+            queue: Queue::open_in_memory().unwrap(),
+            inbox: Arc::default(),
+            arrived: Default::default(),
+            watcher: Mutex::new(None),
+            flushing: tokio::sync::Mutex::new(()),
+        }
+    }
+}

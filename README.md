@@ -31,11 +31,15 @@ Requiere [`nsh` 0.12](https://nsh.dev/docs/installation), Rust y las herramienta
 ```bash
 nsh run                                # la app en este equipo, con recarga en caliente
 nsh check                              # tipos (Rust y TSX)
-IGA_DATABASE_URL=postgresql://… nsh test App.test.tsx   # flujos de la interfaz
-cargo test -p iga-core                 # parser, CSV, agregación y cola
+IGA_DATABASE_URL=postgresql://… nsh test              # interfaz (App.test.tsx y tests/) y ext/iga-native
+cargo test -p iga-core                                 # parser, CSV, agregación y cola
+scripts/test-ota.sh                                    # scripts de actualización (requiere jq)
 IGA_SAMPLES_DIR=/ruta/a/txt cargo test -p iga-core --test real_data -- --nocapture   # archivos reales
-IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --ignored --test-threads=1   # BD (recrea csv_file/metrics)
+IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --include-ignored --test-threads=1   # todo, con BD
 ```
+La base de pruebas se borra y se vuelve a crear (`csv_file`, `metrics`); el usuario necesita permiso para crear roles y bases. **Nunca uses la real.** Los flujos de la interfaz que envían necesitan esas tablas: ejecuta antes las pruebas con BD.
+
+`core/tests/fallos_conocidos.rs` recoge los fallos encontrados y aún sin arreglar (pasan mientras el fallo exista).
 
 ## Plataformas
 | Plataforma | Requisito | Notas |
