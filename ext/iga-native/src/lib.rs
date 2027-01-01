@@ -7,14 +7,20 @@ mod watcher;
 
 use iga_core::{
     connect,
+    inbox::QUIET,
     ingest::{enqueue_bytes, enqueue_paths, EnqueueReport},
     output,
     settings::Settings,
 };
 use nsh_core::{prelude::*, JsonValue};
 use share::share;
-use state::{do_flush, err, json, state};
-use std::path::{Path, PathBuf};
+use state::{do_flush, err, json, state, State};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
 use watcher::{ensure_watching, start_watcher};
 
 /// La cola de importación y la base de datos.
@@ -101,20 +107,36 @@ impl Importer {
         json(Settings::load(&st.queue))
     }
 
-    /// Una pasada de fondo: lee lo que avisó la carpeta vigilada, comprueba la BD y, si la
+    /// Llama a `listener` en cuanto la carpeta vigilada tiene archivos terminados de escribir,
+    /// hasta que se llame a la función devuelta.
+    pub fn on_folder(listener: Callback<()>, cx: CallCx<'_>) -> Result<Stop, String> {
+        let mut events = state()?.arrived.subscribe();
+        let listener = Rc::new(RefCell::new(Some(listener)));
+        let held = listener.clone();
+        cx.start(async move {
+            while events.changed().await.is_ok() {
+                // Cada aviso nuevo reinicia la espera: se avisa cuando la carpeta se calma.
+                while matches!(tokio::time::timeout(QUIET, events.changed()).await, Ok(Ok(()))) {}
+                let Some(listener) = held.borrow().clone() else { return };
+                listener.post(());
+            }
+        });
+        Ok(Stop::new(move || drop(listener.take())))
+    }
+
+    /// Pone en la cola lo que ya está listo en la carpeta vigilada.
+    pub async fn read_folder() -> Result<JsonValue, String> {
+        json(read_ready(state()?).await?)
+    }
+
+    /// Una pasada de fondo: lee lo que quede en la carpeta vigilada, comprueba la BD y, si la
     /// subida automática está activa, sube lo pendiente.
     pub async fn tick() -> Result<JsonValue, String> {
         let st = state()?;
         let settings = Settings::load(&st.queue);
         let watch_unavailable = ensure_watching(&st, settings.watch_dir.as_deref());
-        // Un aviso puede ser de un archivo que ya se movió: solo se leen los que están.
-        let paths: Vec<PathBuf> = st.changed.lock().unwrap().drain().filter(|p| p.is_file()).collect();
-        let mut changed = !paths.is_empty();
-        let mut files = EnqueueReport::default();
-        if changed {
-            let watched = st.clone();
-            files = blocking(move || enqueue_paths(&watched.queue, &paths)).await.map_err(|e| e.to_string())?;
-        }
+        let files = read_ready(st.clone()).await?;
+        let mut changed = !files.accepted.is_empty() || !files.rejected.is_empty();
         let error = connect(&credentials::Credentials).await.err().map(err);
         let online = error.is_none();
         if online && settings.auto_upload && st.queue.pending(settings.resolution).is_ok_and(|p| !p.is_empty()) {
@@ -126,6 +148,17 @@ impl Importer {
             "files": files, "watch_unavailable": watch_unavailable,
         }))
     }
+}
+
+/// Encola los archivos avisados que ya llevan un rato sin cambiar.
+async fn read_ready(st: std::sync::Arc<State>) -> Result<EnqueueReport, String> {
+    // Un aviso puede ser de un archivo que ya se movió: solo se leen los que están.
+    let mut paths: Vec<PathBuf> = st.inbox.lock().unwrap().take_settled(Instant::now());
+    paths.retain(|p| p.is_file());
+    if paths.is_empty() {
+        return Ok(EnqueueReport::default());
+    }
+    blocking(move || enqueue_paths(&st.queue, &paths)).await.map_err(|e| e.to_string())
 }
 
 #[native_module("iga-native")]

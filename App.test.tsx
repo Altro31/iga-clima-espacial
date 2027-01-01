@@ -105,28 +105,29 @@ test("sin paquete OTA se ofrece la app completa con el aviso de nsh", async () =
   await app.waitUntil(() => JSON.stringify(asked) === '{"quiet":true}');
 });
 
-async function watching(dir: string) {
+async function watching(dir: string, clock?: {}) {
   const app = await open("./App.tsx", {
     platform: "linux",
-    clock: {},
+    clock,
     modules: { "nsh/desktop": { "FileDialog.openFolder": async () => dir } },
   });
   await app.waitFor("Examinar archivos");
   await app.press("Elegir…");
   await app.waitFor("Quitar carpeta");
-  await app.clock!.fastForward(30_000); // la siguiente pasada de fondo
   return app;
 }
 
-test("la carpeta vigilada avisa de un archivo que no sirve", async () => {
+// La pasada de fondo es cada 30 s: si aparece antes, es que la carpeta avisó.
+test("la carpeta vigilada se lee al momento y avisa de un archivo que no sirve", async () => {
   const app = await watching(fileURLToPath(new URL("./core/tests/fixtures/carpeta", import.meta.url).href));
-  await app.waitFor("text:/2021-10-17.txt — El archivo no contiene/");
+  await app.waitFor("text:/2021-10-17.txt — El archivo no contiene/", { timeout: 10_000 });
   await app.press("Descartar avisos");
   await app.waitUntil(() => !app.shows("Archivos rechazados"));
 });
 
 test("una carpeta que no está disponible se avisa", async () => {
-  const app = await watching("/no/existe/iga");
+  const app = await watching("/no/existe/iga", {});
+  await app.clock!.fastForward(30_000); // la siguiente pasada de fondo
   await app.waitFor("text:/No se puede leer esta carpeta/");
 });
 

@@ -4,6 +4,7 @@
 pub mod aggregate;
 pub mod csv_input;
 pub mod import;
+pub mod inbox;
 pub mod ingest;
 pub mod model;
 pub mod output;
