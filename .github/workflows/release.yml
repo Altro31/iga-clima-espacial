@@ -1,114 +1,141 @@
 name: Release
 
+# Un tag `v*` o una ejecución manual publican un release con todas las plataformas.
+# En un PR solo se compila y se guardan los paquetes como artefactos.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  NSH_VERSION: v0.12.0
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      IGA_TEST_DATABASE_URL: postgresql://postgres:test@127.0.0.1/postgres
+      IGA_DATABASE_URL: postgresql://postgres:test@127.0.0.1/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: app }
-      - name: Tests del núcleo (parser)
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
+      - uses: native-shell/setup-nsh@v1
+        with: { version: "${{ env.NSH_VERSION }}" }
+      # Crea además las tablas que usan las pruebas de la app.
+      - name: Núcleo, con base de datos
         working-directory: app
-        run: cargo test -p iga-core
+        run: cargo test -p iga-core -- --include-ignored --test-threads=1
+      - name: Tipos y flujos de la app
+        working-directory: app
+        run: nsh check && nsh test App.test.tsx
 
-  release:
+  build:
     needs: test
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: ubuntu-22.04, args: "" }
-          - { platform: windows-latest, args: "" }
-          - { platform: macos-latest, args: "--target aarch64-apple-darwin" }
-          - { platform: macos-15-intel, args: "--target x86_64-apple-darwin" }
-    runs-on: ${{ matrix.platform }}
+          - { platform: linux, os: ubuntu-24.04 }
+          - { platform: windows, os: windows-latest }
+          - { platform: macos, os: macos-26, targets: "x86_64-apple-darwin,aarch64-apple-darwin" }
+          - { platform: android, os: ubuntu-24.04, targets: "aarch64-linux-android,armv7-linux-androideabi" }
+          - { platform: ios, os: macos-26, targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Dependencias de Linux
-        if: startsWith(matrix.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
+        with: { targets: "${{ matrix.targets }}" }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: app }
+        with: { workspaces: app, key: "${{ matrix.platform }}" }
+      - if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
+      - uses: native-shell/setup-nsh@v1
+        with: { version: "${{ env.NSH_VERSION }}" }
 
-      - run: pnpm install --frozen-lockfile
+      - name: Empaquetar
         working-directory: app
-
-      - name: Sincronizar versión con el tag
-        if: github.ref_type == 'tag'
         shell: bash
         env:
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BUILD: ${{ github.run_number }}
+          PLATFORM: ${{ matrix.platform }}
+          # Opcionales: sin ellos el APK se firma con una clave de depuración distinta en cada ejecución.
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          node - <<'EOF'
-          const fs = require('fs');
-          const tag = process.env.REF_NAME;
-          if (!/^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(tag)) {
-            console.error(`El tag "${tag}" no cumple semver (vX.Y.Z)`);
-            process.exit(1);
-          }
-          // WiX (MSI): el pre-release debe ser solo numerico (X.Y.Z-N, N <= 65535)
-          const pre = tag.match(/-(.*)$/);
-          if (pre && (!/^[0-9]+$/.test(pre[1]) || Number(pre[1]) > 65535)) {
-            console.error(`El tag "${tag}" no es valido para MSI/WiX: el pre-release debe ser numerico (0-65535), p.ej. v1.0.0-1`);
-            process.exit(1);
-          }
-          const version = tag.replace(/^v/, '');
-          const edit = (file, re, label) => {
-            const src = fs.readFileSync(file, 'utf8');
-            if (!re.test(src)) {
-              console.error(`No se encontró ${label} en ${file}`);
-              process.exit(1);
-            }
-            fs.writeFileSync(file, src.replace(re, `$1${version}$2`));
-            console.log(`${file}: ${label} -> ${version}`);
-          };
-          const json = /("version"\s*:\s*")[^"]*(")/;
-          // version = "..." dentro de [package] (sin cruzar a otra sección)
-          const pkg = /(\[package\](?:(?!\r?\n\[)[\s\S])*?\r?\nversion\s*=\s*")[^"]*(")/;
-          edit('app/package.json', json, 'version');
-          edit('app/src-tauri/tauri.conf.json', json, 'version');
-          edit('app/src-tauri/Cargo.toml', pkg, '[package] version');
-          edit('app/core/Cargo.toml', pkg, '[package] version');
-          for (const name of ['iga-meteo-importer', 'iga-core']) {
-            edit('app/Cargo.lock', new RegExp(`(name = "${name}"\\r?\\nversion = ")[^"]*(")`), `lock ${name}`);
-          }
-          EOF
+          set -euo pipefail
+          args=(--build "$BUILD")
+          if [ "$REF_TYPE" = tag ]; then
+            if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "El tag «$REF_NAME» no cumple semver (vX.Y.Z)"; exit 1
+            fi
+            args+=(--app-version "${REF_NAME#v}")
+          fi
+          name="IGA Meteo Importer"
+          out=.nsh/out
+          mkdir -p ../dist
+          pack() { nsh package App.tsx "${args[@]}" "$@"; }
+          case "$PLATFORM" in
+            linux)
+              pack --target linux
+              cp "$out/$name.tar.gz" ../dist/iga-meteo-importer-linux-x86_64.tar.gz ;;
+            windows)
+              pack --target windows
+              cp "$out/$name.zip" ../dist/iga-meteo-importer-windows-x86_64.zip
+              cp "$out/$name-setup.exe" ../dist/iga-meteo-importer-windows-x86_64-setup.exe ;;
+            macos)
+              pack --target macos --arch universal --sign -
+              ditto -c -k --keepParent "$out/$name.app" ../dist/iga-meteo-importer-macos-universal.zip ;;
+            android)
+              if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+                echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+                args+=(--keystore "$RUNNER_TEMP/release.jks" --key-alias "$ANDROID_KEY_ALIAS")
+              fi
+              pack --target android
+              cp "$out/$name.apk" ../dist/iga-meteo-importer-android.apk ;;
+            ios)
+              pack --target ios -o .nsh/out-ios
+              ditto -c -k --keepParent ".nsh/out-ios/$name.app" ../dist/iga-meteo-importer-ios-sin-firmar.zip
+              pack --target ios-simulator -o .nsh/out-sim
+              ditto -c -k --keepParent ".nsh/out-sim/$name.app" ../dist/iga-meteo-importer-ios-simulador.zip ;;
+          esac
 
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
         with:
-          projectPath: app
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
-          releaseName: "IGA Meteo Importer ${{ github.ref_type == 'tag' && github.ref_name || format('build {0}', github.run_number) }}"
-          releaseBody: "Instaladores para Windows, macOS y Linux. Las credenciales de la BD las provee el entorno (ver app/README.md)."
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+        run: |
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+            --title "IGA Meteo Importer $TAG" \
+            --notes "Paquetes para Linux (Ubuntu 24.04 o posterior), Windows, macOS, Android e iOS. No están firmados para distribución. Las credenciales de la BD las provee el entorno (ver app/README.md)."
