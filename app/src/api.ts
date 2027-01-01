@@ -1,6 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
+// Puente tipado con `ext/iga-native` y los diálogos del sistema.
+import { Picker, platform } from "nsh";
+import { FileDialog } from "nsh/desktop";
+import { fileURLToPath } from "url";
+import { Importer } from "iga-native";
 
 export type Severity = "warning" | "error";
 export interface Issue { line: number; severity: Severity; code: string; message: string }
@@ -21,43 +23,50 @@ export interface Preview {
 export type Resolution = "hour" | "original";
 export interface Settings { auto_upload: boolean; resolution: Resolution; watch_dir: string | null }
 
-export interface Api {
-  pickFiles(): Promise<string[]>;
-  pickFolder(): Promise<string | null>;
-  pickCsvDest(name: string): Promise<string | null>;
-  enqueue(paths: string[]): Promise<EnqueueReport>;
-  list(): Promise<QueueItem[]>;
-  preview(file: string): Promise<Preview>;
-  exportCsv(file: string, dest: string): Promise<number>;
-  retry(file: string): Promise<void>;
-  remove(file: string): Promise<void>;
-  flush(): Promise<FlushReport>;
-  checkDb(): Promise<boolean>;
-  getSettings(): Promise<Settings>;
-  setSettings(s: Settings): Promise<Settings>;
-  onQueue(cb: () => void): Promise<() => void>;
-  onDb(cb: (online: boolean) => void): Promise<() => void>;
+const STATION_FILES = [{ name: "Datos de la estación", extensions: ["txt", "csv"] }];
+
+export const list = () => Importer.list() as Promise<QueueItem[]>;
+export const preview = (file: string) => Importer.preview(file) as Promise<Preview>;
+export const flush = () => Importer.flush() as Promise<FlushReport>;
+export const settings = () => Importer.settings() as Promise<Settings>;
+export const setSettings = (next: Settings) => Importer.setSettings(next) as Promise<Settings>;
+export const tick = () => Importer.tick() as Promise<{ online: boolean; changed: boolean }>;
+
+/** Archivos soltados sobre la ventana (`file:` URLs). */
+export const enqueueUris = (uris: string[]) =>
+  Importer.enqueue(uris.map((uri) => fileURLToPath(uri))) as Promise<EnqueueReport>;
+
+/** Abre el selector del sistema y encola lo elegido; `null` si se cancela. */
+export async function pickAndEnqueue(): Promise<EnqueueReport | null> {
+  // En escritorio, rutas (sin límite de archivos); en móvil, el contenido.
+  if (platform.desktop) {
+    const paths = await FileDialog.openFiles({ filters: STATION_FILES });
+    return paths.length ? ((await Importer.enqueue(paths)) as EnqueueReport) : null;
+  }
+  const picked = await Picker.pickFiles({ multiple: true, limit: 100, filters: STATION_FILES });
+  if (!picked.length) return null;
+  const report: EnqueueReport = { accepted: [], rejected: [] };
+  for (const { file, name } of picked) {
+    if (!file) {
+      report.rejected.push({ name, reason: "El archivo es demasiado grande.", issues: [] });
+      continue;
+    }
+    const one = (await Importer.enqueueData(name, new Uint8Array(await file.arrayBuffer()))) as EnqueueReport;
+    report.accepted.push(...one.accepted);
+    report.rejected.push(...one.rejected);
+  }
+  return report;
 }
 
-export const inTauri = "__TAURI_INTERNALS__" in window;
+export const pickFolder = () => FileDialog.openFolder();
 
-export const realApi: Api = {
-  pickFiles: async () => {
-    const r = await open({ multiple: true, filters: [{ name: "Datos de la estación", extensions: ["txt", "csv"] }] });
-    return Array.isArray(r) ? r : r ? [r] : [];
-  },
-  pickFolder: async () => { const r = await open({ directory: true }); return typeof r === "string" ? r : null; },
-  pickCsvDest: (name) => save({ defaultPath: name.replace(/\.txt$/, ".csv"), filters: [{ name: "CSV", extensions: ["csv"] }] }),
-  enqueue: (paths) => invoke("enqueue_files", { paths }),
-  list: () => invoke("queue_list"),
-  preview: (fileName) => invoke("queue_preview", { fileName }),
-  exportCsv: (fileName, dest) => invoke("queue_export_csv", { fileName, dest }),
-  retry: (fileName) => invoke("queue_retry", { fileName }),
-  remove: (fileName) => invoke("queue_remove", { fileName }),
-  flush: () => invoke("flush_queue"),
-  checkDb: () => invoke("check_db"),
-  getSettings: () => invoke("get_settings"),
-  setSettings: (settings) => invoke("set_settings", { settings }),
-  onQueue: (cb) => listen("queue-updated", cb),
-  onDb: (cb) => listen<boolean>("db-status", (e) => cb(e.payload)),
-};
+/** Guarda (escritorio) o comparte (móvil) el CSV de un día; `null` si se cancela. */
+export async function saveCsv(file: string): Promise<string | null> {
+  if (!platform.desktop) return `CSV compartido: ${await Importer.shareCsv(file)} filas`;
+  const dest = await FileDialog.saveFile({
+    fileName: file.replace(/\.txt$/, ".csv"),
+    filters: [{ name: "CSV", extensions: ["csv"] }],
+  });
+  if (!dest) return null;
+  return `CSV guardado: ${await Importer.exportCsv(file, dest)} filas → ${dest}`;
+}

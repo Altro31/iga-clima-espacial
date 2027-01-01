@@ -1,23 +1,41 @@
 # IGA Meteo Importer
 
-App de escritorio (Tauri 2 + React/TS) que lleva los datos de la estación meteorológica a Postgres (`stations_metrics`). Sustituye a `Bash/meteo_daily_data_processing_15.sh` (ver [`docs/AUDITORIA_SCRIPT.md`](docs/AUDITORIA_SCRIPT.md)).
+App en [Native Shell](https://nsh.dev) (NSH 0.12) que lleva los datos de la estación meteorológica a Postgres (`stations_metrics`). Sustituye a `Bash/meteo_daily_data_processing_15.sh` (ver [`docs/AUDITORIA_SCRIPT.md`](docs/AUDITORIA_SCRIPT.md)).
 
 - **Entrada:** `AAAA-MM-DD.txt` de la estación o cualquier `.csv` (si no se puede usar, se explica por qué). Admite varios archivos y una carpeta vigilada.
 - **Cola local (SQLite):** acumula los datos si no hay conexión y los envía al volver, de forma automática o con el botón «Enviar pendientes».
 - **Resolución:** un registro por hora (por defecto; la estación mide cada 5 s) u original.
 - **Subida:** una transacción por día, sin duplicados (solo filas nuevas).
 - **Ayuda:** icono «?» en cada sección y guía «¿Cómo funciona?».
-- **Interfaz:** React 19 con shadcn/ui, Tailwind CSS 4 y comportamientos accesibles de ui-sdk.
+- **Interfaz:** TSX de NSH con las vistas nativas de cada sistema (sin webview), colores en `theme.json`.
 
 ## Estructura
 - `core/` – parser, CSV, agregación, cola, subida (Rust, probado sin interfaz).
-- `src-tauri/` – shell Tauri. `credentials.rs` es el punto opaco de credenciales (referencia: variable `IGA_DATABASE_URL`).
-- `src/` – interfaz (`help.ts` contiene todos los textos de ayuda).
+- `ext/iga-native/` – puente entre la interfaz y el núcleo. `src/credentials.rs` es el punto opaco de credenciales (referencia: variable `IGA_DATABASE_URL`).
+- `App.tsx` y `src/` – interfaz (`src/help.ts` contiene todos los textos de ayuda).
+
+## Desarrollo
+Requiere [`nsh` 0.12](https://nsh.dev/docs/installation), Rust y las herramientas de cada plataforma (en Linux, `libgtk-4-dev clang`).
 
 ```bash
-pnpm install && pnpm run tauri dev     # requiere Rust y las dependencias de Tauri del SO
-pnpm test                              # pruebas de interfaz y acceso por agente
-cargo test -p iga-core                # parser, CSV, agregación y cola
+nsh run                                # la app en este equipo, con recarga en caliente
+nsh check                              # tipos (Rust y TSX)
+IGA_DATABASE_URL=postgresql://… nsh test App.test.tsx   # flujos de la interfaz
+cargo test -p iga-core                 # parser, CSV, agregación y cola
 IGA_SAMPLES_DIR=/ruta/a/txt cargo test -p iga-core --test real_data -- --nocapture   # archivos reales
 IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --ignored --test-threads=1   # BD (recrea csv_file/metrics)
 ```
+
+## Plataformas
+| Plataforma | Requisito | Notas |
+|---|---|---|
+| Windows | 10 1809 o posterior | `.zip` e instalador |
+| macOS | 14 o posterior | universal, sin firma de distribución |
+| Linux | Ubuntu 24.04 o posterior (GTK 4.14) | `.tar.gz` |
+| Android | 8 o posterior | APK |
+| iOS | 15 o posterior | sin firmar: para instalar en un equipo hacen falta certificado y perfil |
+
+No hay versión web: el navegador no puede conectarse a Postgres. En Android e iOS no hay carpeta vigilada, los archivos se eligen con el selector, el CSV se comparte, y todavía **no se puede enviar a la base de datos** porque no existe `IGA_DATABASE_URL`.
+
+## Releases
+Un tag `vX.Y.Z` o una ejecución manual de **Release** compila y publica todo. Secretos opcionales para firmar Android: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`.

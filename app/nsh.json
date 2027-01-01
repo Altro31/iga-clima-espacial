@@ -1,0 +1,14 @@
+{
+  "name": "IGA Meteo Importer",
+  "id": "cu.iga.meteo-importer",
+  "version": "0.1.0",
+  "build": 1,
+  "icon": "icon.png",
+  "appearance": "dark",
+  "locales": ["es"],
+  "theme": "theme.json",
+  "window": { "title": "IGA Meteo Importer", "defaultSize": { "width": 1080, "height": 760 }, "minSize": { "width": 900, "height": 600 } },
+  "dependencies": {
+    "iga-native": { "path": "ext/iga-native" }
+  }
+}
