@@ -37,8 +37,11 @@ jobs:
       # Crea además las tablas que usan las pruebas de la app.
       - name: Núcleo, con base de datos
         run: cargo test -p iga-core -- --include-ignored --test-threads=1
-      - name: Tipos y flujos de la app
-        run: nsh check && nsh test App.test.tsx
+      - name: Scripts de actualización
+        run: scripts/test-ota.sh
+      # `nsh test` sin ruta corre todos los *.test.ts(x) y las pruebas de Rust de ext/iga-native.
+      - name: Tipos, carpeta vigilada y flujos de la app
+        run: nsh check && nsh test
 
   build:
     needs: test
