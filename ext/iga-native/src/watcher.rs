@@ -37,20 +37,29 @@ pub fn start_watcher(st: &State, dir: Option<String>) -> Result<(), String> {
     let mut w = st.watcher.lock().unwrap();
     *w = None;
     let Some(dir) = dir else { return Ok(()) };
-    let changed = st.changed.clone();
+    let inbox = st.inbox.clone();
+    let arrived = st.arrived.clone();
     let mut watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
         // Solo lo que llega o cambia: ni lecturas (las de la propia app) ni borrados.
         if let Ok(ev) = ev
             && !(ev.kind.is_access() || ev.kind.is_remove())
         {
-            changed.lock().unwrap().extend(ev.paths.into_iter().filter(|p| is_station_txt(p)));
+            let mut inbox = inbox.lock().unwrap();
+            for path in ev.paths.into_iter().filter(|p| is_station_txt(p)) {
+                inbox.changed(path);
+                arrived.send_replace(());
+            }
         }
     })
     .map_err(|e| e.to_string())?;
     watcher.watch(Path::new(&dir), RecursiveMode::NonRecursive).map_err(|e| format!("No se pudo vigilar la carpeta: {e}"))?;
     // Los archivos que ya estaban también se leen.
     if let Ok(rd) = std::fs::read_dir(&dir) {
-        st.changed.lock().unwrap().extend(rd.flatten().map(|e| e.path()).filter(|p| is_station_txt(p)));
+        let mut inbox = st.inbox.lock().unwrap();
+        for path in rd.flatten().map(|e| e.path()).filter(|p| is_station_txt(p)) {
+            inbox.found(path);
+        }
+        st.arrived.send_replace(());
     }
     *w = Some(watcher);
     Ok(())

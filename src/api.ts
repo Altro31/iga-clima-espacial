@@ -35,6 +35,9 @@ export interface Tick {
   files: EnqueueReport; watch_unavailable: string | null;
 }
 export const tick = () => Importer.tick() as Promise<Tick>;
+export const readFolder = () => Importer.readFolder() as Promise<EnqueueReport>;
+/** Avisa en cuanto la carpeta vigilada tiene algo que leer; devuelve cómo dejar de escuchar. */
+export const onFolder = (listener: () => void) => Importer.onFolder(listener);
 export const checkDb = () => Importer.checkDb();
 export const retry = (file: string) => Importer.retry(file);
 export const remove = (file: string) => Importer.remove(file);

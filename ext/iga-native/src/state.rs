@@ -3,18 +3,19 @@ use crate::{
     credentials,
     watcher::{start_watcher, Watch},
 };
-use iga_core::{output::now_local, queue::Queue, settings::Settings, sync::flush};
+use iga_core::{inbox::Inbox, output::now_local, queue::Queue, settings::Settings, sync::flush};
 use nsh_core::JsonValue;
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 pub struct State {
     pub queue: Queue,
-    /// Rutas avisadas por la carpeta vigilada, pendientes de leer.
-    pub changed: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Archivos avisados por la carpeta vigilada, pendientes de leer.
+    pub inbox: Arc<Mutex<Inbox>>,
+    /// Suena con cada aviso, para no esperar a la siguiente pasada.
+    pub arrived: tokio::sync::watch::Sender<()>,
     pub watcher: Mutex<Option<Watch>>,
     /// Evita dos subidas a la vez (manual y automática).
     flushing: tokio::sync::Mutex<()>,
@@ -34,7 +35,8 @@ pub fn state() -> Result<Arc<State>, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let s = Arc::new(State {
         queue: Queue::open(&dir.join("queue.db")).map_err(err)?,
-        changed: Arc::new(Mutex::new(HashSet::new())),
+        inbox: Arc::default(),
+        arrived: Default::default(),
         watcher: Mutex::new(None),
         flushing: tokio::sync::Mutex::new(()),
     });
