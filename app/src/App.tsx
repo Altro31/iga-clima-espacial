@@ -248,7 +248,9 @@ export default function App() {
     }
   };
 
-  const pending = items.filter((item) => item.status === "pending").length;
+  const pending = items.filter(
+    (item) => item.status === "pending" || (item.status === "partial" && settings.resolution === "hour"),
+  ).length;
   const empty = items.length === 0;
   const guideOpen = guidePreference ?? empty;
   const stats = preview;

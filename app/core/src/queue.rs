@@ -1,4 +1,5 @@
 //! Cola local (SQLite): acumula los datos hasta poder subirlos.
+use crate::aggregate::Resolution;
 use crate::model::{Issue, ParsedFile, Row};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -18,7 +19,7 @@ pub struct Queue {
     conn: Mutex<Connection>,
 }
 
-/// Estados: pending (por subir) · partial (subido, falta la hora en curso) ·
+/// Estados: pending (por subir) · partial (falta una hora por completarse) ·
 /// uploaded · duplicate (todo estaba ya en la BD) · error.
 #[derive(Debug, Clone, Serialize)]
 pub struct QueueItem {
@@ -124,10 +125,14 @@ impl Queue {
         Ok(it.collect::<Result<_, _>>()?)
     }
 
-    pub fn pending(&self) -> R<Vec<String>> {
+    /// Lo que toca enviar. Los parciales solo en modo horario: en «original» se
+    /// mezclarían con las horas ya subidas de ese día.
+    pub fn pending(&self, resolution: Resolution) -> R<Vec<String>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare("select file_name from queue where status='pending' order by date asc")?;
-        let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut st = c.prepare(
+            "select file_name from queue where status='pending' or (?1 and status='partial') order by date asc",
+        )?;
+        let v = st.query_map([resolution == Resolution::Hour], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(v)
     }
 
@@ -186,16 +191,25 @@ mod tests {
         assert_eq!(q.enqueue(&d).unwrap(), Enqueued::Added(720));
         assert_eq!(q.enqueue(&d).unwrap(), Enqueued::Unchanged);
         q.mark("2021-10-16.txt", "uploaded", "", 720, 0).unwrap();
-        assert!(q.pending().unwrap().is_empty());
+        assert!(q.pending(Resolution::Hour).unwrap().is_empty());
         // el archivo del día crece: llegan filas nuevas -> vuelve a pendiente
         let mut extra = d.rows[719].clone();
         extra[0] = "2021-10-16 01:00:00".into();
         d.rows.push(extra);
         assert_eq!(q.enqueue(&d).unwrap(), Enqueued::Merged(1));
-        assert_eq!(q.pending().unwrap(), vec!["2021-10-16.txt".to_string()]);
+        assert_eq!(q.pending(Resolution::Hour).unwrap(), vec!["2021-10-16.txt".to_string()]);
         let it = &q.list().unwrap()[0];
         assert_eq!((it.rows, it.status.as_str()), (721, "pending"));
         assert_eq!(q.load_rows("2021-10-16.txt").unwrap().len(), 721);
+    }
+
+    #[test]
+    fn partial_is_resent_only_in_hourly_mode() {
+        let q = Queue::open_in_memory().unwrap();
+        q.enqueue(&day()).unwrap();
+        q.mark("2021-10-16.txt", "partial", "", 0, 0).unwrap();
+        assert_eq!(q.pending(Resolution::Hour).unwrap(), ["2021-10-16.txt"]);
+        assert!(q.pending(Resolution::Original).unwrap().is_empty());
     }
 
     #[test]
@@ -207,7 +221,7 @@ mod tests {
             p.date = d.into();
             q.enqueue(&p).unwrap();
         }
-        assert_eq!(q.pending().unwrap(), ["2021-10-16.txt", "2021-10-17.txt", "2021-10-18.txt"]);
+        assert_eq!(q.pending(Resolution::Hour).unwrap(), ["2021-10-16.txt", "2021-10-17.txt", "2021-10-18.txt"]);
         q.set_setting("auto", "1").unwrap();
         q.set_setting("auto", "0").unwrap();
         assert_eq!(q.setting("auto").unwrap().as_deref(), Some("0"));

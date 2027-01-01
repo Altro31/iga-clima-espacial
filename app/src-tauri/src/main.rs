@@ -105,7 +105,7 @@ fn output_rows(rows: Vec<Row>, res: Resolution) -> (Vec<Row>, Vec<String>) {
             let a = aggregate_hourly(&rows, &now_local());
             let mut notes = a.notes;
             if let Some(h) = a.open_hour {
-                notes.push(format!("La hora {h}:00 aún no termina; se añadirá cuando esté completa."));
+                notes.push(format!("La hora {h}:00 aún no está completa; se añadirá cuando lleguen más datos o termine el día."));
             }
             (a.rows, notes)
         }
@@ -234,7 +234,8 @@ async fn background(app: AppHandle) {
         }
         let online = connect(&credentials::Credentials).await.is_ok();
         let _ = app.emit("db-status", online);
-        if online && load_settings(&st.queue).auto_upload && st.queue.pending().map(|p| !p.is_empty()).unwrap_or(false) {
+        let settings = load_settings(&st.queue);
+        if online && settings.auto_upload && st.queue.pending(settings.resolution).map(|p| !p.is_empty()).unwrap_or(false) {
             let _ = do_flush(&app, &st).await;
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
