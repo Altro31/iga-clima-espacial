@@ -2,12 +2,12 @@ import { cleanup, effect, Image, mount, platform, Scroll, signal, Text, View } f
 import { Button as BaseButton, Collapsible, Radio, RadioGroup, Switch } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Importer } from "iga-native";
-import * as api from "./src/api";
-import type { EnqueueReport, Preview, QueueItem, Rejected, Settings, Status } from "./src/api";
-import { STEPS } from "./src/help";
-import logo from "./src/logo.svg";
-import PreviewCard from "./src/Preview";
-import { Alert, Badge, Button, Card, HelpTip, SectionLabel, type Tone } from "./src/ui";
+import * as api from "./app/src/api";
+import type { EnqueueReport, Preview, QueueItem, Rejected, Settings, Status } from "./app/src/api";
+import { STEPS } from "./app/src/help";
+import logo from "./app/src/logo.svg";
+import PreviewCard from "./app/src/Preview";
+import { Alert, Badge, Button, Card, HelpTip, SectionLabel, type Tone } from "./app/src/ui";
 
 type Db = "checking" | "online" | "offline";
 type Log = { id: number; t: string; kind: "ok" | "warn" | "err" | "info"; msg: string };
