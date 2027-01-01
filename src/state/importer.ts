@@ -1,0 +1,17 @@
+// Reúne el estado de la app. Llamar una sola vez, dentro del componente raíz.
+import { createConnection } from "./connection";
+import { createImports } from "./imports";
+import { createLog } from "./log";
+import { createQueue } from "./queue";
+import { createSettings } from "./settings";
+import { createSync } from "./sync";
+
+export function createImporter() {
+  const log = createLog();
+  const settings = createSettings(log);
+  const queue = createQueue(settings, log);
+  const connection = createConnection();
+  const imports = createImports(queue, log);
+  const sync = createSync(connection, queue, log);
+  return { log, settings, queue, connection, imports, sync };
+}

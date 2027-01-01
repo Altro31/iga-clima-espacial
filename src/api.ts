@@ -1,4 +1,4 @@
-// Puente tipado con `ext/iga-native` y los diálogos del sistema.
+// Puente tipado con `ext/iga-native` y los diálogos del sistema. Es el único módulo que importa `iga-native`.
 import { Picker, platform } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { fileURLToPath } from "url";
@@ -31,6 +31,9 @@ export const flush = () => Importer.flush() as Promise<FlushReport>;
 export const settings = () => Importer.settings() as Promise<Settings>;
 export const setSettings = (next: Settings) => Importer.setSettings(next) as Promise<Settings>;
 export const tick = () => Importer.tick() as Promise<{ online: boolean; changed: boolean }>;
+export const checkDb = () => Importer.checkDb();
+export const retry = (file: string) => Importer.retry(file);
+export const remove = (file: string) => Importer.remove(file);
 
 /** Archivos soltados sobre la ventana (`file:` URLs). */
 export const enqueueUris = (uris: string[]) =>

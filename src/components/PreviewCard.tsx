@@ -1,7 +1,11 @@
 import { signal, Text, View } from "nsh";
 import { Collapsible, DataTable, type DataTableColumn } from "nsh/base";
-import type { Preview } from "./api";
-import { Alert, Badge, Button, Card, HelpTip } from "./ui";
+import type { Preview } from "../api";
+import { Alert, Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { HelpTip } from "./ui/HelpTip";
+import { IssueList } from "./ui/IssueList";
 
 const GROUPS = [
   { label: "Registro", span: 2 },
@@ -55,17 +59,7 @@ export default function PreviewCard(props: { preview: Preview }) {
           <Collapsible
             open={open()}
             class="gap-2"
-            content={
-              <View class="gap-1">
-                <Each of={props.preview.issues.slice(0, 10)}>
-                  {(issue) => (
-                    <Text class="text-sm text-muted-foreground">
-                      • {issue().line ? `Línea ${issue().line}: ` : ""}{issue().message}
-                    </Text>
-                  )}
-                </Each>
-              </View>
-            }
+            content={<IssueList issues={props.preview.issues} limit={10} />}
           >
             <View class="flex-row items-center gap-2">
               <Button
