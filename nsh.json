@@ -8,6 +8,7 @@
   "locales": ["es"],
   "theme": "theme.json",
   "window": { "title": "IGA Meteo Importer", "defaultSize": { "width": 1080, "height": 760 }, "minSize": { "width": 900, "height": 600 } },
+  "ios": { "infoPlist": { "NSLocalNetworkUsageDescription": "Para enviar los datos a la base de datos del instituto." } },
   "dependencies": {
     "iga-native": { "path": "ext/iga-native" }
   }

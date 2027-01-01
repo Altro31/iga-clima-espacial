@@ -46,7 +46,10 @@ IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --ignored --tes
 | Android | 8 o posterior | APK |
 | iOS | 15 o posterior | sin firmar: para instalar en un equipo hacen falta certificado y perfil |
 
-No hay versión web: el navegador no puede conectarse a Postgres. En Android e iOS no hay carpeta vigilada, los archivos se eligen con el selector, el CSV se comparte, y todavía **no se puede enviar a la base de datos** porque no existe `IGA_DATABASE_URL`.
+No hay versión web: el navegador no puede conectarse a Postgres. En Android e iOS no hay carpeta vigilada, los archivos se eligen con el selector, el CSV se comparte y, como no hay variables de entorno, solo envían a la base de datos los paquetes compilados con `IGA_DATABASE_URL`.
+
+## Base de datos
+La app usa la variable de entorno `IGA_DATABASE_URL`; si no está, la URL que se incluyó al compilar. Para los releases, crea el secreto de Actions `IGA_DATABASE_URL` en el repositorio. La URL (contraseña incluida) queda dentro de los paquetes publicados y cualquiera que los descargue puede extraerla.
 
 ## Releases
 Un tag `vX.Y.Z` o una ejecución manual de **Release** compila y publica todo. Secretos opcionales para firmar Android: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`.

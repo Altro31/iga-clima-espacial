@@ -75,6 +75,8 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           NSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          # Queda dentro de los paquetes publicados (no en los de un PR). Ver README.
+          IGA_DATABASE_URL: ${{ github.event_name != 'pull_request' && secrets.IGA_DATABASE_URL || '' }}
         run: |
           set -euo pipefail
           args=(--build "$BUILD")
