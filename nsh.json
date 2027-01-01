@@ -5,11 +5,38 @@
   "build": 1,
   "icon": "icon.png",
   "appearance": "dark",
-  "locales": ["es"],
+  "locales": [
+    "es"
+  ],
   "theme": "theme.json",
-  "window": { "title": "IGA Meteo Importer", "defaultSize": { "width": 1080, "height": 760 }, "minSize": { "width": 900, "height": 600 } },
-  "ios": { "infoPlist": { "NSLocalNetworkUsageDescription": "Para enviar los datos a la base de datos del instituto." } },
+  "window": {
+    "title": "IGA Meteo Importer",
+    "defaultSize": {
+      "width": 1080,
+      "height": 760
+    },
+    "minSize": {
+      "width": 900,
+      "height": 600
+    }
+  },
+  "ios": {
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Para enviar los datos a la base de datos del instituto."
+    }
+  },
   "dependencies": {
-    "iga-native": { "path": "ext/iga-native" }
+    "iga-native": {
+      "path": "ext/iga-native"
+    }
+  },
+  "updater": {
+    "github": "Altro31/iga-clima-espacial",
+    "publicKey": "xgwvT0gWDhpbVEvFzuN6lgLJRkiZEpcexKro+nd7AGU=",
+    "packages": {
+      "roots": [
+        "YeSqtjTg7YfYdn8DghwAe+I7tTR/H4VJPl5kzdcd7BI="
+      ]
+    }
   }
 }
