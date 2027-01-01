@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: ["app/**", ".github/workflows/release.yml"]
+    paths-ignore: ["**.md", "docs/**", ".claude/**"]
   workflow_dispatch:
 
 permissions:
@@ -31,16 +31,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: app }
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
       - uses: native-shell/setup-nsh@v1
         with: { version: "${{ env.NSH_VERSION }}" }
       # Crea además las tablas que usan las pruebas de la app.
       - name: Núcleo, con base de datos
-        working-directory: app
         run: cargo test -p iga-core -- --include-ignored --test-threads=1
       - name: Tipos y flujos de la app
-        working-directory: app
         run: nsh check && nsh test App.test.tsx
 
   build:
@@ -60,14 +57,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.targets }}" }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: app, key: "${{ matrix.platform }}" }
+        with: { key: "${{ matrix.platform }}" }
       - if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
       - uses: native-shell/setup-nsh@v1
         with: { version: "${{ env.NSH_VERSION }}" }
 
       - name: Empaquetar
-        working-directory: app
         shell: bash
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -89,31 +85,31 @@ jobs:
           fi
           name="IGA Meteo Importer"
           out=.nsh/out
-          mkdir -p ../dist
+          mkdir -p dist
           pack() { nsh package App.tsx "${args[@]}" "$@"; }
           case "$PLATFORM" in
             linux)
               pack --target linux
-              cp "$out/$name.tar.gz" ../dist/iga-meteo-importer-linux-x86_64.tar.gz ;;
+              cp "$out/$name.tar.gz" dist/iga-meteo-importer-linux-x86_64.tar.gz ;;
             windows)
               pack --target windows
-              cp "$out/$name.zip" ../dist/iga-meteo-importer-windows-x86_64.zip
-              cp "$out/$name-setup.exe" ../dist/iga-meteo-importer-windows-x86_64-setup.exe ;;
+              cp "$out/$name.zip" dist/iga-meteo-importer-windows-x86_64.zip
+              cp "$out/$name-setup.exe" dist/iga-meteo-importer-windows-x86_64-setup.exe ;;
             macos)
               pack --target macos --arch universal --sign -
-              ditto -c -k --keepParent "$out/$name.app" ../dist/iga-meteo-importer-macos-universal.zip ;;
+              ditto -c -k --keepParent "$out/$name.app" dist/iga-meteo-importer-macos-universal.zip ;;
             android)
               if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
                 echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
                 args+=(--keystore "$RUNNER_TEMP/release.jks" --key-alias "$ANDROID_KEY_ALIAS")
               fi
               pack --target android
-              cp "$out/$name.apk" ../dist/iga-meteo-importer-android.apk ;;
+              cp "$out/$name.apk" dist/iga-meteo-importer-android.apk ;;
             ios)
               pack --target ios -o .nsh/out-ios
-              ditto -c -k --keepParent ".nsh/out-ios/$name.app" ../dist/iga-meteo-importer-ios-sin-firmar.zip
+              ditto -c -k --keepParent ".nsh/out-ios/$name.app" dist/iga-meteo-importer-ios-sin-firmar.zip
               pack --target ios-simulator -o .nsh/out-sim
-              ditto -c -k --keepParent ".nsh/out-sim/$name.app" ../dist/iga-meteo-importer-ios-simulador.zip ;;
+              ditto -c -k --keepParent ".nsh/out-sim/$name.app" dist/iga-meteo-importer-ios-simulador.zip ;;
           esac
 
       - uses: actions/upload-artifact@v4
@@ -138,4 +134,4 @@ jobs:
         run: |
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
             --title "IGA Meteo Importer $TAG" \
-            --notes "Paquetes para Linux (Ubuntu 24.04 o posterior), Windows, macOS, Android e iOS. No están firmados para distribución. Las credenciales de la BD las provee el entorno (ver app/README.md)."
+            --notes "Paquetes para Linux (Ubuntu 24.04 o posterior), Windows, macOS, Android e iOS. No están firmados para distribución. Las credenciales de la BD las provee el entorno (ver README.md)."
