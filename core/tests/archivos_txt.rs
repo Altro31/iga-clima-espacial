@@ -146,3 +146,24 @@ fn issues_group_by_reason_and_severity() {
     old.lines.clear();
     assert_eq!(group_issues(vec![old])[0].message, "rota.");
 }
+
+#[test]
+fn a_date_or_time_with_a_sign_is_not_valid() {
+    for (bad, code) in [
+        (line(D, "+1:00:00", &[]), "BAD_TIME"),
+        (line(D, "01:+0:00", &[]), "BAD_TIME"),
+        (ok("01:00:00").replacen(D, "2021-+1-16", 1), "BAD_DATE"),
+    ] {
+        assert_eq!(dropped(&bad).0, code, "{bad}");
+    }
+    assert!(validate_file_name("2021-10-+1.txt").is_err());
+}
+
+#[test]
+fn integer_measures_with_decimals_are_rounded_like_in_csv() {
+    let file = parse(NAME, &line(D, "00:00:00", &[("Dm", "21.5D"), ("Rd", "0.6s"), ("Hd", "1.4s")])).unwrap();
+    let row = &file.rows[0];
+    assert_eq!((row[3].as_str(), row[12].as_str(), row[15].as_str()), ("022", "1", "1"));
+    assert_eq!((file.error_count, file.warning_count, file.issues[0].code.as_str()), (0, 1, "ROUNDED"));
+    assert!(file.issues[0].message.starts_with("3 valores"), "{:?}", file.issues);
+}

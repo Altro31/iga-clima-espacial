@@ -218,3 +218,51 @@ async fn the_tables_are_missing_then_appear() {
     let report = flush(&queue, &Url(db_url()), Resolution::Original, NOW).await.unwrap();
     assert_eq!(report.rows_inserted, 2);
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_decimal_direction_in_a_txt_does_not_block_the_whole_day() {
+    fresh_db().await;
+    let queue = Queue::open_in_memory().unwrap();
+    enqueue(&queue, D, &[common::DAY.to_string(), common::line(D, "01:00:00", &[("Dm", "21.5D")])]);
+    let report = flush(&queue, &Url(db_url()), Resolution::Original, NOW).await.unwrap();
+    assert_eq!((report.rows_inserted, report.failed.len()), (721, 0), "{:?}", report.failed);
+}
+
+#[tokio::test]
+#[ignore]
+async fn original_does_not_add_readings_over_hourly_summaries() {
+    let client = fresh_db().await;
+    let queue = Queue::open_in_memory().unwrap();
+    let send = |resolution| {
+        let queue = &queue;
+        async move { flush(queue, &Url(db_url()), resolution, NOW).await.unwrap() }
+    };
+    let rows = || count(&client, "select count(*) from metrics");
+    let name = enqueue(&queue, D, &[common::DAY.to_string()]);
+    send(Resolution::Hour).await;
+    // reintentar, llegar filas nuevas o quitar y volver a cargar: nada de eso mezcla
+    queue.retry(&name).unwrap();
+    send(Resolution::Original).await;
+    enqueue(&queue, D, &[common::line(D, "01:00:00", &[])]);
+    send(Resolution::Original).await;
+    queue.remove(&name).unwrap();
+    enqueue(&queue, D, &[common::DAY.to_string()]);
+    send(Resolution::Original).await;
+    assert_eq!(rows().await, 1);
+    assert!(queue.pending(Resolution::Original).unwrap().is_empty() && queue.list().unwrap()[0].hourly);
+    // con «Cada hora» sí se envía
+    assert_eq!(queue.pending(Resolution::Hour).unwrap(), [name.as_str()]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_day_sent_original_can_keep_growing_in_original() {
+    fresh_db().await;
+    let queue = Queue::open_in_memory().unwrap();
+    enqueue(&queue, D, &[common::line(D, "00:00:00", &[])]);
+    flush(&queue, &Url(db_url()), Resolution::Original, NOW).await.unwrap();
+    enqueue(&queue, D, &[common::line(D, "00:00:05", &[])]);
+    let report = flush(&queue, &Url(db_url()), Resolution::Original, NOW).await.unwrap();
+    assert_eq!((report.rows_inserted, queue.list().unwrap()[0].hourly), (1, false));
+}

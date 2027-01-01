@@ -152,3 +152,15 @@ for (const [resolution, status, inserted, pending] of [
     expect(app.enabled("label:Enviar pendientes" + (pending ? " (1)" : ""))).toBe(pending === 1);
   });
 }
+
+test("en «Original» un día ya subido «Cada hora» no se envía y se dice por qué", async () => {
+  const note = "Ya se subió «Cada hora»: se envía con esa resolución.";
+  const app = await manual({
+    modules: { "iga-native": { "Importer.list": async () => [item({ hourly: true, inserted: 1 })] } },
+  });
+  await app.waitFor("Enviar pendientes (1)");
+  expect(app.shows(note)).toBe(false);
+  await app.press("Original");
+  await app.waitFor(note);
+  expect(app.enabled("label:Enviar pendientes")).toBe(false);
+});

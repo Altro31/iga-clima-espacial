@@ -44,7 +44,7 @@ export async function phone(next: () => PickFile[] | null, options: OpenOptions 
 export const item = (patch: Partial<QueueItem> = {}): QueueItem => ({
   file_name: "2021-10-16.txt", date: "2021-10-16", rows: 720, status: "pending", message: "", source: "txt",
   added_at: "2021-10-17 00:00:00", uploaded_at: "", attempts: 0, inserted: 0, skipped: 0,
-  error_count: 0, warning_count: 0, issues: [], ...patch,
+  error_count: 0, warning_count: 0, issues: [], hourly: false, ...patch,
 });
 
 export const idle = { online: true, error: null, changed: false, watch_unavailable: null, files: { accepted: [], rejected: [] } };

@@ -10,7 +10,7 @@ export type Status = "pending" | "partial" | "uploaded" | "duplicate" | "error";
 export interface QueueItem {
   file_name: string; date: string; rows: number; status: Status; message: string; source: string;
   added_at: string; uploaded_at: string; attempts: number; inserted: number; skipped: number;
-  error_count: number; warning_count: number; issues: Issue[];
+  error_count: number; warning_count: number; issues: Issue[]; hourly: boolean;
 }
 export interface Accepted { file_name: string; rows: number; outcome: "added" | "merged" | "unchanged"; new_rows: number; error_count: number; warning_count: number }
 export interface Rejected { name: string; reason: string; issues: Issue[] }

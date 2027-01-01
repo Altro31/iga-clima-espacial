@@ -46,8 +46,12 @@ export function createQueue(settings: SettingsStore, log: Log) {
     }, log.fail);
   });
 
+  // En «Original» no se envía un día que ya tiene horas resumidas en la BD.
+  const held = (item: api.QueueItem) => item.hourly && settings.value().resolution === "original";
+
   return {
     items,
+    held,
     selected,
     refresh,
     empty: () => items().length === 0,
@@ -55,9 +59,10 @@ export function createQueue(settings: SettingsStore, log: Log) {
       items().filter(
         // La misma regla que `Queue::pending` en `core/`.
         (item) =>
-          item.status === "pending" ||
-          (item.status === "partial" && settings.value().resolution === "hour") ||
-          (item.status === "error" && (settings.value().resolution === "hour" || item.inserted === 0)),
+          !held(item) &&
+          (item.status === "pending" ||
+            (item.status === "partial" && settings.value().resolution === "hour") ||
+            (item.status === "error" && (settings.value().resolution === "hour" || item.inserted === 0))),
       ).length,
     currentPreview: () => (selected() ? preview() : null),
     toggle: (file: string) => selected.set(selected() === file ? null : file),

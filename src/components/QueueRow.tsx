@@ -7,6 +7,7 @@ import { Button } from "./ui/Button";
 
 export default function QueueRow(props: {
   item: QueueItem;
+  held: boolean;
   selected: boolean;
   onToggle: () => void;
   onSaveCsv: () => void;
@@ -30,7 +31,11 @@ export default function QueueRow(props: {
         <If when={props.item.error_count > 0}>
           <Badge label={`${props.item.error_count} descartadas`} tone="warning" />
         </If>
-        <Text class="flex-1 text-xs text-muted-foreground">{props.item.message}</Text>
+        <Text class="flex-1 text-xs text-muted-foreground">
+          {props.held && props.item.status !== "uploaded" && props.item.status !== "duplicate"
+            ? "Ya se subió «Cada hora»: se envía con esa resolución."
+            : props.item.message}
+        </Text>
       </BaseButton>
       <View class="flex-row flex-wrap items-center gap-1.5">
         <Button
