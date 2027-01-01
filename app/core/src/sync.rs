@@ -18,7 +18,7 @@ pub async fn flush(
     resolution: Resolution,
     now: &str,
 ) -> Result<FlushReport, ImportError> {
-    let names = queue.pending().map_err(|e| ImportError::Db(e.to_string()))?;
+    let names = queue.pending(resolution).map_err(|e| ImportError::Db(e.to_string()))?;
     let mut rep = FlushReport::default();
     if names.is_empty() {
         return Ok(rep);
@@ -35,21 +35,24 @@ pub async fn flush(
             }
         };
         if out.is_empty() {
-            queue.mark(&name, "partial", "Esperando a que termine la hora en curso.", 0, 0).map_err(q)?;
+            queue.mark(&name, "partial", "Esperando a que se complete la hora.", 0, 0).map_err(q)?;
             continue;
         }
         match upload(&mut client, &name, &out, resolution).await {
             Ok(r) => {
                 let status = if open.is_some() { "partial" } else if r.rows_inserted == 0 { "duplicate" } else { "uploaded" };
                 let msg = match (status, r.rows_skipped) {
-                    ("partial", _) => "Subido; falta la hora en curso.".to_string(),
+                    ("partial", _) => "Subido; falta completar una hora.".to_string(),
                     ("duplicate", _) => "Todo esto ya estaba en la base de datos.".to_string(),
                     (_, 0) => String::new(),
                     (_, n) => format!("{n} filas ya existían y no se repitieron."),
                 };
                 queue.mark(&name, status, &msg, r.rows_inserted, r.rows_skipped).map_err(q)?;
                 rep.rows_inserted += r.rows_inserted;
-                rep.uploaded.push(name);
+                // Un parcial reintentado sin filas nuevas no cuenta como envío.
+                if status != "partial" || r.rows_inserted > 0 {
+                    rep.uploaded.push(name);
+                }
             }
             Err(e) => {
                 queue.mark(&name, "error", &e.to_string(), 0, 0).map_err(q)?;

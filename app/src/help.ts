@@ -30,7 +30,7 @@ export const HELP = {
   },
   queue: {
     title: "Cola de envío",
-    text: "Aquí se acumulan los datos hasta enviarlos. Pendiente: espera. Parcial: enviado, falta la hora en curso. Subido: listo. Ya estaba: no había nada nuevo. Error: mira el motivo.",
+    text: "Aquí se acumulan los datos hasta enviarlos. Pendiente: espera. Parcial: falta una hora por completarse. Subido: listo. Ya estaba: no había nada nuevo. Error: mira el motivo.",
   },
   preview: {
     title: "Vista previa",

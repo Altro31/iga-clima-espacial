@@ -16,7 +16,7 @@ pub enum Resolution {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Aggregated {
     pub rows: Vec<Row>,
-    /// Hora (`AAAA-MM-DD HH`) que aún no ha terminado: no se incluye.
+    /// Hora (`AAAA-MM-DD HH`) que aún no está completa: no se incluye.
     pub open_hour: Option<String>,
     /// Horas con pocas muestras, en lenguaje llano.
     pub notes: Vec<String>,
@@ -48,8 +48,10 @@ fn fmt(v: f64, dec: usize, width_dir: bool) -> String {
     }
 }
 
-/// Resume a una fila por hora. `now` = "AAAA-MM-DD HH:MM:SS" local; la hora en
-/// curso (y las futuras) no se incluyen porque aún no están completas.
+/// Resume a una fila por hora. `now` = "AAAA-MM-DD HH:MM:SS" local. La hora en
+/// curso (y las futuras) no se incluyen. Una hora pasada se da por completa solo si
+/// sus muestras llegan al final, hay datos posteriores o ya pasó su día: así un
+/// archivo a medias no sube un promedio parcial que luego no se puede corregir.
 pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
     let mut groups: BTreeMap<(String, String), Vec<&Row>> = BTreeMap::new();
     for r in rows {
@@ -72,12 +74,16 @@ pub fn aggregate_hourly(rows: &[Row], now: &str) -> Aggregated {
     let expected = (3600 / step) as usize;
 
     let now_hour = now.get(..13).unwrap_or("9999-99-99 99");
+    let today = now.get(..10).unwrap_or("9999-99-99");
+    let last_hour = rows.iter().map(|r| &r[0][..13]).max().unwrap_or("");
     let mut out = Vec::new();
     let mut open_hour = None;
     let mut notes = Vec::new();
 
     for ((hour, station), g) in &groups {
-        if hour.as_str() >= now_hour {
+        let reaches_end = g.iter().any(|r| secs(&r[0]) % 3600 >= 3600u32.saturating_sub(step));
+        let complete = reaches_end || hour.as_str() < last_hour || &hour[..10] < today;
+        if hour.as_str() >= now_hour || !complete {
             open_hour = Some(hour.clone());
             continue;
         }
@@ -130,6 +136,22 @@ mod tests {
         let t: Vec<f64> = p.rows.iter().map(|r| r[8].parse().unwrap()).collect();
         let tm: f64 = a.rows[0][8].parse().unwrap();
         assert!(tm >= t.iter().cloned().fold(f64::MAX, f64::min) && tm <= t.iter().cloned().fold(f64::MIN, f64::max));
+    }
+
+    #[test]
+    fn half_hour_waits_for_more_data_or_the_next_day() {
+        let mut rows = parse("2021-10-16.txt", include_str!("../tests/fixtures/2021-10-16.txt")).unwrap().rows;
+        rows.truncate(360); // 00:00:00 – 00:29:55
+        let a = aggregate_hourly(&rows, "2021-10-16 05:00:00");
+        assert!(a.rows.is_empty(), "el reloj pasó, pero faltan datos");
+        assert_eq!(a.open_hour.as_deref(), Some("2021-10-16 00"));
+        assert_eq!(aggregate_hourly(&rows, "2021-10-17 00:00:00").rows.len(), 1);
+        let mut later = rows[0].clone();
+        later[0] = "2021-10-16 01:00:00".into();
+        rows.push(later);
+        let a = aggregate_hourly(&rows, "2021-10-16 05:00:00");
+        assert_eq!(a.rows.len(), 1);
+        assert_eq!(a.open_hour.as_deref(), Some("2021-10-16 01"));
     }
 
     #[test]

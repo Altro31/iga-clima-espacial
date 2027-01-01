@@ -68,12 +68,12 @@ async fn offline_queue_flushes_in_order_when_db_returns() {
     // BD caída: puerto cerrado -> todo sigue pendiente
     let down = Url("postgresql://postgres@127.0.0.1:1/postgres".into());
     assert!(matches!(flush(&q, &down, Resolution::Hour, "2021-10-19 08:00:00").await, Err(ImportError::Connect)));
-    assert_eq!(q.pending().unwrap().len(), 3);
+    assert_eq!(q.pending(Resolution::Hour).unwrap().len(), 3);
     // vuelve la BD
     let rep = flush(&q, &Url(url()), Resolution::Hour, "2021-10-19 08:00:00").await.unwrap();
     assert_eq!(rep.uploaded, ["2021-10-16.txt", "2021-10-17.txt", "2021-10-18.txt"]);
     assert_eq!(rep.rows_inserted, 3);
-    assert!(q.pending().unwrap().is_empty());
+    assert!(q.pending(Resolution::Hour).unwrap().is_empty());
     assert_eq!(count(&c, "select count(*) from metrics").await, 3);
     // segunda pasada: nada pendiente; reencolar lo mismo no cambia nada
     assert!(flush(&q, &Url(url()), Resolution::Hour, "2021-10-19 08:00:00").await.unwrap().uploaded.is_empty());
@@ -84,4 +84,34 @@ async fn offline_queue_flushes_in_order_when_db_returns() {
     let rep = flush(&q2, &Url(url()), Resolution::Hour, "2021-10-16 00:30:00").await.unwrap();
     assert_eq!(rep.rows_inserted, 0);
     assert_eq!(q2.list().unwrap()[0].status, "partial");
+}
+
+#[tokio::test]
+#[ignore]
+async fn half_hour_is_sent_once_and_complete() {
+    let c = connect(&Url(url())).await.unwrap();
+    c.batch_execute(DDL).await.unwrap();
+    let full = day(); // 00:00:00 – 00:59:55
+    let mut half = full.clone();
+    half.rows.truncate(360);
+
+    // llega a medias: no se sube; al llegar el resto sube la hora entera
+    let q = Queue::open_in_memory().unwrap();
+    q.enqueue(&half).unwrap();
+    let rep = flush(&q, &Url(url()), Resolution::Hour, "2021-10-16 05:00:00").await.unwrap();
+    assert_eq!((rep.rows_inserted, rep.uploaded.len()), (0, 0));
+    assert_eq!(q.list().unwrap()[0].status, "partial");
+    q.enqueue(&full).unwrap();
+    assert_eq!(flush(&q, &Url(url()), Resolution::Hour, "2021-10-16 05:00:00").await.unwrap().rows_inserted, 1);
+    let want: f32 = aggregate_hourly(&full.rows, "2021-10-17 00:00:00").rows[0][8].parse().unwrap();
+    let got: f32 = c.query_one("select temperature from metrics", &[]).await.unwrap().get(0);
+    assert_eq!(got, want);
+
+    // el archivo no vuelve a cambiar: el parcial sale solo al pasar el día
+    c.batch_execute("truncate metrics").await.unwrap();
+    let q = Queue::open_in_memory().unwrap();
+    q.enqueue(&half).unwrap();
+    flush(&q, &Url(url()), Resolution::Hour, "2021-10-16 05:00:00").await.unwrap();
+    assert_eq!(flush(&q, &Url(url()), Resolution::Hour, "2021-10-17 08:00:00").await.unwrap().rows_inserted, 1);
+    assert_eq!(q.list().unwrap()[0].status, "uploaded");
 }
