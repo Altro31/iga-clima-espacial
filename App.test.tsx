@@ -62,3 +62,38 @@ test("en el móvil los archivos se eligen con el selector y no hay carpeta vigil
   await app.press("Examinar archivos");
   await app.waitFor("text:/malo.csv —/");
 });
+
+test("una actualización OTA se descarga y se aplica al reiniciar", async () => {
+  let restarted = false;
+  const app = await open("./App.tsx", {
+    platform: "linux",
+    modules: {
+      "nsh/updater": {
+        checkForPackage: async () => ({ version: "0.2.0", build: 2 }),
+        downloadPackage: async () => {},
+        restartToPackage: async () => {
+          restarted = true;
+        },
+      },
+    },
+  });
+  await app.waitFor("Hay una actualización lista.");
+  await app.press("Reiniciar");
+  await app.waitUntil(() => restarted);
+});
+
+test("sin paquete OTA se ofrece la app completa con el aviso de nsh", async () => {
+  let asked: unknown;
+  const app = await open("./App.tsx", {
+    platform: "linux",
+    modules: {
+      "nsh/updater": {
+        checkForPackage: async () => null,
+        promptForUpdate: async (options: unknown) => {
+          asked = options;
+        },
+      },
+    },
+  });
+  await app.waitUntil(() => JSON.stringify(asked) === '{"quiet":true}');
+});

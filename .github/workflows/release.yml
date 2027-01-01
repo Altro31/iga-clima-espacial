@@ -114,6 +114,10 @@ jobs:
               pack --target ios-simulator -o .nsh/out-sim
               ditto -c -k --keepParent ".nsh/out-sim/$name.app" dist/iga-meteo-importer-ios-simulador.zip ;;
           esac
+          # Los archivos con los que la app se actualiza (solo existen con "updater" en nsh.json).
+          for file in "$out"/IGA-Meteo-Importer-*; do
+            if [ -f "$file" ]; then cp "$file" dist/; fi
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -128,13 +132,39 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev clang
+      - uses: native-shell/setup-nsh@v1
+        with: { version: "${{ env.NSH_VERSION }}" }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
-      - env:
+      - name: Release anterior, para las descargas reducidas
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download -D previous -p 'IGA-Meteo-Importer-*.tar.gz' -p 'IGA-Meteo-Importer-*.zip' -p '*.nshpkg' \
+            || echo "No hay release anterior con paquetes: descargas completas"
+      - name: Paquete OTA y manifiesto de actualización
+        if: github.ref_type == 'tag'
+        env:
+          NSH_RELEASE_KEY: ${{ secrets.NSH_RELEASE_KEY }}
+          NSH_RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+          HAS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: scripts/ota-release.sh "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER"
+      - name: Publicar el release
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
         run: |
-          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+          # Las apps miran el último release normal: las ejecuciones manuales y las versiones de prueba no lo son.
+          pre=()
+          if [ "$GITHUB_REF_TYPE" != tag ] || [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" ${pre[@]+"${pre[@]}"} \
             --title "IGA Meteo Importer $TAG" \
             --notes "Paquetes para Linux (Ubuntu 24.04 o posterior), Windows, macOS, Android e iOS. No están firmados para distribución. Las credenciales de la BD las provee el entorno (ver README.md)."

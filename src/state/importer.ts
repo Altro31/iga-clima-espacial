@@ -5,6 +5,7 @@ import { createLog } from "./log";
 import { createQueue } from "./queue";
 import { createSettings } from "./settings";
 import { createSync } from "./sync";
+import { createUpdates } from "./updates";
 
 export function createImporter() {
   const log = createLog();
@@ -13,5 +14,6 @@ export function createImporter() {
   const connection = createConnection();
   const imports = createImports(queue, log);
   const sync = createSync(connection, queue, log);
-  return { log, settings, queue, connection, imports, sync };
+  const updates = createUpdates(log);
+  return { log, settings, queue, connection, imports, sync, updates };
 }
