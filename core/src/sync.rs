@@ -48,6 +48,9 @@ pub async fn flush(
                     (_, n) => format!("{n} filas ya existían y no se repitieron."),
                 };
                 queue.mark(&name, status, &msg, r.rows_inserted, r.rows_skipped).map_err(q)?;
+                if resolution == Resolution::Hour && r.rows_inserted > 0 {
+                    queue.mark_hourly(&name).map_err(q)?;
+                }
                 rep.rows_inserted += r.rows_inserted;
                 // Un parcial reintentado sin filas nuevas no cuenta como envío.
                 if status != "partial" || r.rows_inserted > 0 {

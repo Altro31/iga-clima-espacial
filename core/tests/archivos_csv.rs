@@ -26,7 +26,7 @@ fn files_that_cannot_be_read_say_why() {
         (b"fecha,temperatura\n2021-10-16 00:00:00,2\xf3\n", "NOT_UTF8"),
         (b"solo una columna\notra\n", "NOT_CSV"),
         (b"fecha,temperatura\n", "MISSING_COLUMN"),
-        (b"1,2,3\n", "MISSING_COLUMN"),
+        (b"1,2,3\n", "WRONG_FIELD_COUNT"),
         (b"2021-10-16 00:00:00,meteo_IGA,1\n", "WRONG_FIELD_COUNT"),
     ] {
         let rejected = parse_csv("x.csv", bytes).unwrap_err();
@@ -177,4 +177,33 @@ fn integer_measures_with_decimals_are_rounded() {
     let r = &file[0].rows[0];
     assert_eq!((r[2].as_str(), r[12].as_str(), r[15].as_str()), ("022", "1", "1"));
     assert!(file[0].issues[0].message.starts_with("3 valores"), "{:?}", file[0].issues);
+}
+
+#[test]
+fn one_broken_line_does_not_hide_the_delimiter() {
+    for delimiter in [";", "\t"] {
+        let good = csv_row(AT, "e1").replace(',', delimiter);
+        let broken = format!("2021-10-16 00:00:05{delimiter}e1");
+        let header = CSV_HEADER.replace(',', delimiter);
+        for text in [format!("{header}\n{good}\n{broken}\n"), format!("{header}\n{broken}\n{good}\n")] {
+            let files = read(&text).unwrap_or_else(|r| panic!("{delimiter:?}: {}", r.reason));
+            assert_eq!((files[0].rows.len(), files[0].error_count), (1, 1), "{delimiter:?}");
+        }
+    }
+    // con «;», coma decimal y sin cabecera, la coma no se toma por separador
+    let row = csv_row(AT, "e1").replace(',', ";").replace('.', ",");
+    let files = read(&format!("{row}\n2021-10-16 00:00:05;e1;0,2\n")).unwrap();
+    assert_eq!((files[0].rows[0][8].as_str(), files[0].error_count), ("27.3", 1));
+}
+
+#[test]
+fn a_broken_first_row_does_not_reject_a_headerless_file() {
+    let good = csv_row(AT, "e1");
+    for broken in ["2021-1\u{1a}-16,e1", "2021-10", "2021-13-45 00:00:00,e1,1"] {
+        let files = read(&format!("{broken}\n{good}\n")).unwrap_or_else(|r| panic!("{broken}: {}", r.reason));
+        assert_eq!((files[0].rows.len(), files[0].error_count, files[0].issues[0].line), (1, 1, 1), "{broken}");
+    }
+    // una cabecera que no se reconoce sigue siendo una cabecera: no se adivina el orden
+    let unknown = vec!["col"; 17].join(",");
+    assert_eq!(read(&format!("{unknown}\n{good}\n")).unwrap_err().issues[0].code, "MISSING_COLUMN");
 }

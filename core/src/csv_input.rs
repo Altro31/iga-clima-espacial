@@ -60,16 +60,18 @@ fn split_line(line: &str, d: char) -> Vec<String> {
     out.into_iter().map(|s| s.trim().to_string()).collect()
 }
 
-fn detect_delimiter(lines: &[&str]) -> char {
-    let mut best = (',', 0usize);
-    for d in [',', ';', '\t'] {
-        let counts: Vec<usize> = lines.iter().take(5).map(|l| split_line(l, d).len()).collect();
-        let first = counts[0];
-        if first > 1 && counts.iter().all(|c| *c == first) && first > best.1 {
-            best = (d, first);
-        }
-    }
-    best.0
+/// El separador que deja más líneas, de las cinco primeras, con las mismas columnas (así una
+/// línea cortada no lo esconde); a igualdad, el que da más columnas y, si no, la coma.
+fn detect_delimiter(lines: &[&str]) -> Option<char> {
+    ['\t', ';', ',']
+        .into_iter()
+        .filter_map(|d| {
+            let counts: Vec<usize> = lines.iter().take(5).map(|l| split_line(l, d).len()).filter(|n| *n > 1).collect();
+            let best = counts.iter().map(|n| (counts.iter().filter(|m| *m == n).count(), *n)).max()?;
+            Some((best, d))
+        })
+        .max_by_key(|(best, _)| *best)
+        .map(|(_, d)| d)
 }
 
 /// Fecha/hora en formatos habituales → `AAAA-MM-DD HH:MM:SS`.
@@ -115,9 +117,11 @@ fn normalize_number(s: &str, comma_decimal_ok: bool) -> Option<String> {
 }
 
 /// Qué es cada columna (posición en el CSV → índice destino) y en qué línea empiezan los datos.
-fn read_header(first: &[String], log: &mut IssueLog) -> Result<(Vec<Option<usize>>, usize), Rejection> {
-    // ¿Hay cabecera? Si la primera celda no es una fecha, sí.
-    let has_header = normalize_datetime(&first[0]).is_none();
+fn read_header(first: &[String], lines: &[&str], delim: char, log: &mut IssueLog) -> Result<(Vec<Option<usize>>, usize), Rejection> {
+    // ¿Hay cabecera? No, si la primera celda es una fecha; tampoco si es una fila dañada: empieza
+    // por una cifra y no nombra ninguna columna.
+    let has_header = normalize_datetime(&first[0]).is_none()
+        && (first.iter().any(|h| column_index(h).is_some()) || !first[0].starts_with(|c: char| c.is_ascii_digit()));
     let map: Vec<Option<usize>>;
     let data_start;
     if has_header {
@@ -141,11 +145,12 @@ fn read_header(first: &[String], log: &mut IssueLog) -> Result<(Vec<Option<usize
         }
     } else {
         data_start = 0;
-        if first.len() != 18 && first.len() != 17 {
+        // el ancho lo marca la primera línea entera, no una que esté dañada
+        let Some(width) = lines.iter().map(|l| split_line(l, delim).len()).find(|n| matches!(n, 17 | 18)) else {
             let msg = format!("Sin cabecera se esperaban 17 o 18 columnas y hay {}. Añade una cabecera con los nombres de columna.", first.len());
             return Err(Rejection::simple("WRONG_FIELD_COUNT", msg));
-        }
-        map = (0..first.len()).map(Some).collect();
+        };
+        map = (0..width).map(Some).collect();
     }
     Ok((map, data_start))
 }
@@ -187,10 +192,8 @@ fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool
                 let v: f64 = n.parse().unwrap();
                 if let Some(m) = check_range(i, v) {
                     fail("OUT_OF_RANGE", format!("{m}."), log, &mut ok);
-                } else if matches!(spec.unit, 'D' | 's') && n.contains('.') {
-                    // direcciones y duraciones son enteras en la BD: un decimal haría fallar todo el día
-                    let width = if spec.unit == 'D' { 3 } else { 1 };
-                    row[2 + i] = format!("{:0width$}", v.round() as i64);
+                } else if let Some(whole) = round_integer(i, &n) {
+                    row[2 + i] = whole;
                     *rounded += 1;
                 } else {
                     row[2 + i] = n;
@@ -220,15 +223,14 @@ pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rej
         return Err(rej("EMPTY", "El archivo no tiene ninguna fila."));
     }
     let just: Vec<&str> = lines.iter().map(|(_, l)| *l).collect();
-    let delim = detect_delimiter(&just);
-    let first = split_line(lines[0].1, delim);
-    if first.len() < 2 {
+    let Some(delim) = detect_delimiter(&just) else {
         return Err(rej("NOT_CSV", "No se reconoce el separador de columnas (se esperaba coma, punto y coma o tabulador)."));
-    }
+    };
+    let first = split_line(lines[0].1, delim);
     let comma_dec = delim != ',';
 
     let mut log = IssueLog::default();
-    let (map, data_start) = read_header(&first, &mut log)?;
+    let (map, data_start) = read_header(&first, &just, delim, &mut log)?;
 
     let mut days: BTreeMap<String, BTreeMap<(String, String), Row>> = BTreeMap::new();
     let (mut dup, mut rounded) = (0usize, 0usize);
@@ -246,7 +248,7 @@ pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rej
         log.push(Issue::new(0, Severity::Warning, "DUPLICATE_ROWS", format!("{dup} filas repetidas (misma estación, fecha y hora) se ignoraron.")));
     }
     if rounded > 0 {
-        log.push(Issue::new(0, Severity::Warning, "ROUNDED", format!("{rounded} valores de dirección o duración tenían decimales y se redondearon.")));
+        log.push(rounded_issue(rounded));
     }
     if days.is_empty() {
         return Err(Rejection {

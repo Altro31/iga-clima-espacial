@@ -175,13 +175,33 @@ impl IssueLog {
     }
 }
 
+/// `u32::parse` admite un «+»: aquí solo valen dígitos.
+fn digits(s: &str) -> Option<u32> {
+    s.bytes().all(|c| c.is_ascii_digit()).then(|| s.parse().ok()).flatten()
+}
+
+/// Direcciones y duraciones son enteras en la BD y un decimal haría fallar todo el día:
+/// el valor redondeado, si la medida `idx` lo necesita.
+pub fn round_integer(idx: usize, number: &str) -> Option<String> {
+    let unit = SPECS[idx].unit;
+    if !matches!(unit, 'D' | 's') || !number.contains('.') {
+        return None;
+    }
+    let width = if unit == 'D' { 3 } else { 1 };
+    Some(format!("{:0width$}", number.parse::<f64>().ok()?.round() as i64))
+}
+
+pub fn rounded_issue(values: usize) -> Issue {
+    Issue::new(0, Severity::Warning, "ROUNDED", format!("{values} valores de dirección o duración tenían decimales y se redondearon."))
+}
+
 /// Valida `AAAA-MM-DD`.
 pub fn is_valid_date(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
     }
-    let n = |r: std::ops::Range<usize>| s[r].parse::<u32>().ok();
+    let n = |r: std::ops::Range<usize>| digits(&s[r]);
     match (n(0..4), n(5..7), n(8..10)) {
         (Some(y), Some(m), Some(d)) => {
             let dim = match m {
@@ -203,7 +223,7 @@ pub fn is_valid_time(s: &str) -> bool {
     if b.len() != 8 || b[2] != b':' || b[5] != b':' {
         return false;
     }
-    let n = |r: std::ops::Range<usize>| s[r].parse::<u32>().ok();
+    let n = |r: std::ops::Range<usize>| digits(&s[r]);
     matches!((n(0..2), n(3..5), n(6..8)), (Some(h), Some(m), Some(sec)) if h < 24 && m < 60 && sec < 60)
 }
 

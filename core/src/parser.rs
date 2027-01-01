@@ -23,7 +23,7 @@ pub fn validate_file_name(name: &str) -> Result<String, ParseError> {
 }
 
 /// Convierte una línea ya limpia en una fila de 18 campos.
-fn parse_record(line: &str, date: &str, file_name: &str) -> Result<Row, (&'static str, String)> {
+fn parse_record(line: &str, date: &str, file_name: &str, rounded: &mut usize) -> Result<Row, (&'static str, String)> {
     let f: Vec<&str> = line.split(',').collect();
     if f.len() != 18 {
         return Err((
@@ -60,7 +60,13 @@ fn parse_record(line: &str, date: &str, file_name: &str) -> Result<Row, (&'stati
         if let Some(msg) = check_range(i, v) {
             return Err(("OUT_OF_RANGE", msg));
         }
-        row.push(num.to_string());
+        row.push(match round_integer(i, num) {
+            Some(whole) => {
+                *rounded += 1;
+                whole
+            }
+            None => num.to_string(),
+        });
     }
     row.push(file_name.to_string());
     Ok(row)
@@ -87,13 +93,13 @@ pub fn parse_bytes(file_name: &str, bytes: &[u8]) -> Result<ParsedFile, Rejectio
     let text = String::from_utf8_lossy(&cleaned);
 
     let mut by_time: BTreeMap<String, Row> = BTreeMap::new();
-    let mut dup = 0usize;
+    let (mut dup, mut rounded) = (0usize, 0usize);
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        match parse_record(line, &date, file_name) {
+        match parse_record(line, &date, file_name, &mut rounded) {
             Ok(row) => {
                 if by_time.contains_key(&row[0]) {
                     dup += 1;
@@ -106,6 +112,9 @@ pub fn parse_bytes(file_name: &str, bytes: &[u8]) -> Result<ParsedFile, Rejectio
     }
     if dup > 0 {
         log.push(Issue::new(0, Severity::Warning, "DUPLICATE_ROWS", format!("{dup} filas repetidas (misma fecha y hora) se ignoraron.")));
+    }
+    if rounded > 0 {
+        log.push(rounded_issue(rounded));
     }
     if by_time.is_empty() {
         return Err(Rejection {

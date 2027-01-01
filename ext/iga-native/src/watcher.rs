@@ -3,8 +3,11 @@ use crate::state::State;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::Path;
 
+/// El vigilante y la carpeta que vigila, para notar si la cambian por otra con el mismo nombre.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub type Watch = notify::RecommendedWatcher;
+pub type Watch = (notify::RecommendedWatcher, Identity);
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub type Identity = Option<(Option<std::time::SystemTime>, u64)>;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub type Watch = ();
 
@@ -13,19 +16,48 @@ pub fn start_watcher(_: &State, _: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Cuándo se creó y, en Unix, su inodo. `None` si no se puede leer como carpeta.
+// shortcut: en Windows solo hay la fecha de creación, que el sistema puede conservar al recrear
+// enseguida; si se ve allí, comparar el índice de archivo.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn identity(dir: &str) -> Identity {
+    std::fs::read_dir(dir).ok()?;
+    let meta = std::fs::metadata(dir).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((meta.created().ok(), inode))
+}
+
+/// En el móvil no hay carpeta vigilada.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn identity(dir: &str) -> Option<()> {
+    std::fs::read_dir(dir).ok().map(drop)
+}
+
 /// Comprueba la carpeta en cada pasada: si no está disponible deja de vigilarla y, cuando
-/// vuelve, la vigila y relee. Devuelve la carpeta si ahora mismo no se puede usar.
-// shortcut: si desaparece y vuelve entre dos pasadas no se nota; si ocurre, comparar su identidad.
+/// vuelve (o la cambian por otra), la vigila y relee. Devuelve la carpeta si no se puede usar.
 pub fn ensure_watching(st: &State, dir: Option<&str>) -> Option<String> {
     let dir = dir?;
-    let ok = if std::fs::read_dir(dir).is_err() {
-        *st.watcher.lock().unwrap() = None;
-        false
-    } else {
-        let watching = st.watcher.lock().unwrap().is_some();
-        watching || start_watcher(st, Some(dir.to_string())).is_ok()
+    let ok = match identity(dir) {
+        None => {
+            *st.watcher.lock().unwrap() = None;
+            false
+        }
+        Some(now) => watching(st, &now) || start_watcher(st, Some(dir.to_string())).is_ok(),
     };
     (!ok).then(|| dir.to_string())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn watching(st: &State, now: &(Option<std::time::SystemTime>, u64)) -> bool {
+    st.watcher.lock().unwrap().as_ref().is_some_and(|(_, seen)| seen.as_ref() == Some(now))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn watching(st: &State, _: &()) -> bool {
+    st.watcher.lock().unwrap().is_some()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -37,6 +69,7 @@ pub fn start_watcher(st: &State, dir: Option<String>) -> Result<(), String> {
     let mut w = st.watcher.lock().unwrap();
     *w = None;
     let Some(dir) = dir else { return Ok(()) };
+    let seen = identity(&dir);
     let inbox = st.inbox.clone();
     let arrived = st.arrived.clone();
     let mut watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
@@ -61,7 +94,7 @@ pub fn start_watcher(st: &State, dir: Option<String>) -> Result<(), String> {
         }
         st.arrived.send_replace(());
     }
-    *w = Some(watcher);
+    *w = Some((watcher, seen));
     Ok(())
 }
 
@@ -183,25 +216,18 @@ mod tests {
         assert!(take(&st).is_empty());
     }
 
-    /// Límite conocido (ver `shortcut:` arriba): si la carpeta se borra y se vuelve a crear entre
-    /// dos pasadas, se sigue «vigilando» la antigua y lo nuevo no llega.
     #[test]
-    #[should_panic(expected = "no llegó")]
-    fn a_folder_recreated_between_two_passes_is_still_watched() {
+    fn a_folder_recreated_between_two_passes_is_watched_again() {
         let dir = temp("recreada");
         let st = State::in_memory();
         watch(&st, &dir);
         fs::remove_dir(&dir).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         fs::create_dir(&dir).unwrap();
-        watch(&st, &dir);
-        take(&st);
-        std::thread::sleep(Duration::from_millis(200));
-        write(&dir, "2021-10-16.txt");
-        let limit = Instant::now() + Duration::from_secs(2);
-        while take(&st).is_empty() {
-            assert!(Instant::now() < limit, "no llegó 2021-10-16.txt");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        write(&dir, "2021-10-16.txt"); // ya estaba cuando llega la pasada
+        assert_eq!(watch(&st, &dir), None);
+        until(&st, "2021-10-16.txt");
+        write(&dir, "2021-10-17.txt");
+        until(&st, "2021-10-17.txt");
     }
 }

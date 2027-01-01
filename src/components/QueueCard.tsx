@@ -20,6 +20,7 @@ export default function QueueCard(props: { queue: Queue }) {
         {(item) => (
           <QueueRow
             item={item()}
+            held={props.queue.held(item())}
             selected={props.queue.selected() === item().file_name}
             onToggle={() => props.queue.toggle(item().file_name)}
             onSaveCsv={() => void props.queue.saveCsv(item().file_name)}

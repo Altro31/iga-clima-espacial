@@ -5,7 +5,7 @@ App en [Native Shell](https://nsh.dev) (NSH 0.12) que lleva los datos de la esta
 - **Entrada:** `AAAA-MM-DD.txt` de la estación o cualquier `.csv` (si no se puede usar, se explica por qué). Admite varios archivos y una carpeta vigilada.
 - **Cola local (SQLite):** acumula los datos si no hay conexión y los envía al volver, de forma automática o con el botón «Enviar pendientes».
 - **Resolución:** un registro por hora (por defecto; la estación mide cada 5 s) u original.
-- **Subida:** una transacción por día, sin duplicados (solo filas nuevas).
+- **Subida:** una transacción por día, sin duplicados (solo filas nuevas). Un día ya subido «Cada hora» no se envía en «Original», para no mezclarlos.
 - **Ayuda:** icono «?» en cada sección y guía «¿Cómo funciona?».
 - **Interfaz:** TSX de NSH con las vistas nativas de cada sistema (sin webview), colores en `theme.json`.
 
@@ -38,8 +38,6 @@ IGA_SAMPLES_DIR=/ruta/a/txt cargo test -p iga-core --test real_data -- --nocaptu
 IGA_TEST_DATABASE_URL=postgresql://… cargo test -p iga-core -- --include-ignored --test-threads=1   # todo, con BD
 ```
 La base de pruebas se borra y se vuelve a crear (`csv_file`, `metrics`); el usuario necesita permiso para crear roles y bases. **Nunca uses la real.** Los flujos de la interfaz que envían necesitan esas tablas: ejecuta antes las pruebas con BD.
-
-`core/tests/fallos_conocidos.rs` recoge los fallos encontrados y aún sin arreglar (pasan mientras el fallo exista).
 
 ## Plataformas
 | Plataforma | Requisito | Notas |

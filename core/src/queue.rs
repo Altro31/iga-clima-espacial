@@ -37,6 +37,8 @@ pub struct QueueItem {
     pub error_count: i64,
     pub warning_count: i64,
     pub issues: Vec<Issue>,
+    /// Ya se subieron horas resumidas de este día: en «original» no se envía.
+    pub hourly: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,7 +67,8 @@ impl Queue {
                attempts integer not null default 0, inserted integer not null default 0,
                skipped integer not null default 0, error_count integer not null default 0,
                warning_count integer not null default 0, issues text not null default '[]');
-             create table if not exists settings(key text primary key, value text not null);",
+             create table if not exists settings(key text primary key, value text not null);
+             create table if not exists sent_hourly(file_name text primary key);",
         )?;
         Ok(Self { conn: Mutex::new(conn) })
     }
@@ -111,7 +114,8 @@ impl Queue {
     pub fn list(&self) -> R<Vec<QueueItem>> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
-            "select file_name,date,rows,status,message,source,added_at,uploaded_at,attempts,inserted,skipped,error_count,warning_count,issues
+            "select file_name,date,rows,status,message,source,added_at,uploaded_at,attempts,inserted,skipped,error_count,warning_count,issues,
+                    file_name in (select file_name from sent_hourly)
              from queue order by date desc",
         )?;
         let it = st.query_map([], |r| {
@@ -121,23 +125,33 @@ impl Queue {
                 source: r.get(5)?, added_at: r.get(6)?, uploaded_at: r.get(7)?, attempts: r.get(8)?,
                 inserted: r.get(9)?, skipped: r.get(10)?, error_count: r.get(11)?, warning_count: r.get(12)?,
                 issues: group_issues(serde_json::from_str(&issues).unwrap_or_default()),
+                hourly: r.get(14)?,
             })
         })?;
         Ok(it.collect::<Result<_, _>>()?)
     }
 
-    /// Lo que toca enviar, errores incluidos (se reintentan solos). Los parciales, y los
-    /// errores con filas ya subidas, solo en modo horario: en «original» se mezclarían
-    /// con las horas ya subidas de ese día.
+    /// Lo que toca enviar, errores incluidos (se reintentan solos). En modo «original» quedan
+    /// fuera los parciales, los errores con filas ya subidas y los días subidos «Cada hora»:
+    /// sus lecturas se mezclarían con las horas resumidas.
     pub fn pending(&self, resolution: Resolution) -> R<Vec<String>> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
             "select file_name from queue
-             where status='pending' or (?1 and status='partial') or (status='error' and (?1 or inserted=0))
+             where (status='pending' or (?1 and status='partial') or (status='error' and (?1 or inserted=0)))
+               and (?1 or file_name not in (select file_name from sent_hourly))
              order by date asc",
         )?;
         let v = st.query_map([resolution == Resolution::Hour], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(v)
+    }
+
+    /// Apunta que este día tiene horas resumidas en la BD. Se conserva aunque se quite de la cola.
+    // shortcut: solo cuenta lo subido desde este equipo y desde esta versión; si hace falta más,
+    // la BD tendrá que decir de qué resolución es cada fila.
+    pub fn mark_hourly(&self, file_name: &str) -> R<()> {
+        self.conn.lock().unwrap().execute("insert or ignore into sent_hourly values(?1)", [file_name])?;
+        Ok(())
     }
 
     pub fn load_rows(&self, file_name: &str) -> R<Vec<Row>> {
