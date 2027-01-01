@@ -6,7 +6,7 @@ export const HELP = {
   },
   db: {
     title: "Conexión con la base de datos",
-    text: "Verde: se puede enviar. Rojo: sin conexión; no pasa nada, los datos esperan aquí y se envían solos al volver. Toca para volver a comprobar.",
+    text: "Verde: se puede enviar. Rojo: sin conexión; debajo se dice por qué, y los datos esperan aquí y se envían solos al volver. Toca para volver a comprobar.",
   },
   drop: {
     title: "Cargar archivos",
@@ -22,7 +22,7 @@ export const HELP = {
   },
   watch: {
     title: "Carpeta vigilada",
-    text: "Elige la carpeta donde la estación deja sus archivos. La app los detecta sola y los añade a la cola, sin que tengas que cargarlos.",
+    text: "Elige la carpeta donde la estación deja sus archivos. La app los detecta sola y los añade a la cola, sin que tengas que cargarlos. Si alguno no sirve, o la carpeta no está disponible, avisa.",
   },
   flush: {
     title: "Enviar pendientes",
@@ -30,7 +30,7 @@ export const HELP = {
   },
   queue: {
     title: "Cola de envío",
-    text: "Aquí se acumulan los datos hasta enviarlos. Pendiente: espera. Parcial: falta una hora por completarse. Subido: listo. Ya estaba: no había nada nuevo. Error: mira el motivo.",
+    text: "Aquí se acumulan los datos hasta enviarlos. Pendiente: espera. Parcial: falta una hora por completarse. Subido: listo. Ya estaba: no había nada nuevo. Error: mira el motivo; se vuelve a intentar solo.",
   },
   preview: {
     title: "Vista previa",

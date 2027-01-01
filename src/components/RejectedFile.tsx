@@ -11,7 +11,7 @@ export default function RejectedFile(props: { entry: Rejected; initiallyOpen: bo
       <Collapsible
         open={open()}
         content={
-          <If when={props.entry.issues.length > 1}>
+          <If when={props.entry.issues.length > 1 || props.entry.issues.some((issue) => issue.message !== props.entry.reason)}>
             <IssueList issues={props.entry.issues} limit={8} class="pt-2" />
           </If>
         }

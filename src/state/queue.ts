@@ -1,5 +1,6 @@
 // La cola de envío y el día que se está previsualizando. Llamar dentro de un componente.
 import { cleanup, effect, signal } from "nsh";
+import { AlertDialog } from "nsh/base";
 import * as api from "../api";
 import type { Log } from "./log";
 import type { SettingsStore } from "./settings";
@@ -13,6 +14,25 @@ export function createQueue(settings: SettingsStore, log: Log) {
 
   const refresh = () => api.list().then((next) => items.set(next), log.fail);
   refresh();
+
+  const confirmRemove = async (file: string) => {
+    const item = items().find((i) => i.file_name === file);
+    const sent = item?.status === "uploaded" || item?.status === "duplicate";
+    const { action } = await AlertDialog.show({
+      title: `¿Quitar ${item?.date ?? file} de la cola?`,
+      description: sent
+        ? "Lo que ya está en la base de datos no se borra."
+        : "Lo que falte por enviar se perderá de la cola. Para recuperarlo habrá que cargar el archivo otra vez.",
+      actions: [
+        { id: "cancel", label: "Cancelar", role: "cancel" },
+        { id: "remove", label: "Quitar", role: "destructive" },
+      ],
+    });
+    if (action !== "remove") return;
+    if (selected() === file) selected.set(null);
+    await api.remove(file);
+    await refresh();
+  };
 
   effect(() => {
     const file = selected();
@@ -33,7 +53,11 @@ export function createQueue(settings: SettingsStore, log: Log) {
     empty: () => items().length === 0,
     pending: () =>
       items().filter(
-        (item) => item.status === "pending" || (item.status === "partial" && settings.value().resolution === "hour"),
+        // La misma regla que `Queue::pending` en `core/`.
+        (item) =>
+          item.status === "pending" ||
+          (item.status === "partial" && settings.value().resolution === "hour") ||
+          (item.status === "error" && (settings.value().resolution === "hour" || item.inserted === 0)),
       ).length,
     currentPreview: () => (selected() ? preview() : null),
     toggle: (file: string) => selected.set(selected() === file ? null : file),
@@ -42,9 +66,6 @@ export function createQueue(settings: SettingsStore, log: Log) {
         if (message) log.add("ok", message);
       }, log.fail),
     retry: (file: string) => api.retry(file).then(refresh, log.fail),
-    remove: (file: string) => {
-      if (selected() === file) selected.set(null);
-      return api.remove(file).then(refresh, log.fail);
-    },
+    remove: (file: string) => confirmRemove(file).catch(log.fail),
   };
 }

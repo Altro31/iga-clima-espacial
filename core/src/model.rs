@@ -71,11 +71,15 @@ pub struct Issue {
     /// Código técnico estable (para soporte); el texto humano va en `message`.
     pub code: String,
     pub message: String,
+    /// Tramos de líneas `(desde, hasta)` con este mismo motivo; vacío si es de todo el archivo.
+    #[serde(default)]
+    pub lines: Vec<(usize, usize)>,
 }
 
 impl Issue {
     pub fn new(line: usize, severity: Severity, code: &str, message: impl Into<String>) -> Self {
-        Self { line, severity, code: code.into(), message: message.into() }
+        let lines = if line > 0 { vec![(line, line)] } else { vec![] };
+        Self { line, severity, code: code.into(), message: message.into(), lines }
     }
 }
 
@@ -116,6 +120,43 @@ impl Rejection {
 
 pub const MAX_ISSUES: usize = 200;
 
+/// Añade una incidencia; si otra línea ya dio el mismo motivo, solo amplía sus tramos.
+fn add_grouped(items: &mut Vec<Issue>, issue: Issue) {
+    let same = items.iter().position(|g| {
+        g.line > 0 && issue.line > 0 && g.severity == issue.severity && g.code == issue.code && g.message == issue.message
+    });
+    match same {
+        Some(i) => {
+            let group = &mut items[i];
+            for (from, to) in issue.lines {
+                match group.lines.last_mut() {
+                    Some(last) if from == last.1 + 1 => last.1 = to,
+                    _ => group.lines.push((from, to)),
+                }
+            }
+        }
+        None if items.len() < MAX_ISSUES => items.push(issue),
+        None => {}
+    }
+}
+
+/// Agrupa incidencias ya guardadas, también las de versiones que las guardaban línea a línea.
+pub fn group_issues(saved: Vec<Issue>) -> Vec<Issue> {
+    let mut items = Vec::new();
+    for mut issue in saved {
+        if issue.line > 0 && issue.lines.is_empty() {
+            issue.lines = vec![(issue.line, issue.line)];
+            for prefix in ["Línea descartada: ".to_string(), format!("Fila {} descartada: ", issue.line)] {
+                if let Some(rest) = issue.message.strip_prefix(&prefix) {
+                    issue.message = rest.to_string();
+                }
+            }
+        }
+        add_grouped(&mut items, issue);
+    }
+    items
+}
+
 /// Acumula incidencias con tope, contando todas.
 #[derive(Default)]
 pub struct IssueLog {
@@ -130,9 +171,7 @@ impl IssueLog {
             Severity::Error => self.errors += 1,
             Severity::Warning => self.warnings += 1,
         }
-        if self.items.len() < MAX_ISSUES {
-            self.items.push(i);
-        }
+        add_grouped(&mut self.items, i);
     }
 }
 

@@ -15,7 +15,7 @@ use nsh_core::{prelude::*, JsonValue};
 use share::share;
 use state::{do_flush, err, json, state};
 use std::path::{Path, PathBuf};
-use watcher::start_watcher;
+use watcher::{ensure_watching, start_watcher};
 
 /// La cola de importación y la base de datos.
 #[module]
@@ -81,9 +81,9 @@ impl Importer {
         do_flush(&*state()?).await
     }
 
-    /// ¿Hay conexión con la base de datos?
-    pub async fn check_db() -> bool {
-        connect(&credentials::Credentials).await.is_ok()
+    /// Comprueba la conexión; si falla, el error dice por qué.
+    pub async fn check_db() -> Result<(), String> {
+        connect(&credentials::Credentials).await.map(drop).map_err(err)
     }
 
     /// Los ajustes guardados.
@@ -96,7 +96,8 @@ impl Importer {
         let settings: Settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
         let st = state()?;
         settings.save(&st.queue).map_err(err)?;
-        start_watcher(&st, settings.watch_dir.clone())?;
+        // Una carpeta que no está se guarda igual: la siguiente pasada avisa y la reintenta.
+        let _ = start_watcher(&st, settings.watch_dir.clone());
         json(Settings::load(&st.queue))
     }
 
@@ -104,19 +105,26 @@ impl Importer {
     /// subida automática está activa, sube lo pendiente.
     pub async fn tick() -> Result<JsonValue, String> {
         let st = state()?;
-        let paths: Vec<PathBuf> = st.changed.lock().unwrap().drain().collect();
+        let settings = Settings::load(&st.queue);
+        let watch_unavailable = ensure_watching(&st, settings.watch_dir.as_deref());
+        // Un aviso puede ser de un archivo que ya se movió: solo se leen los que están.
+        let paths: Vec<PathBuf> = st.changed.lock().unwrap().drain().filter(|p| p.is_file()).collect();
         let mut changed = !paths.is_empty();
+        let mut files = EnqueueReport::default();
         if changed {
             let watched = st.clone();
-            let _ = blocking(move || enqueue_paths(&watched.queue, &paths)).await;
+            files = blocking(move || enqueue_paths(&watched.queue, &paths)).await.map_err(|e| e.to_string())?;
         }
-        let online = connect(&credentials::Credentials).await.is_ok();
-        let settings = Settings::load(&st.queue);
+        let error = connect(&credentials::Credentials).await.err().map(err);
+        let online = error.is_none();
         if online && settings.auto_upload && st.queue.pending(settings.resolution).is_ok_and(|p| !p.is_empty()) {
             let _ = do_flush(&st).await;
             changed = true;
         }
-        Ok(serde_json::json!({ "online": online, "changed": changed }))
+        json(serde_json::json!({
+            "online": online, "error": error, "changed": changed,
+            "files": files, "watch_unavailable": watch_unavailable,
+        }))
     }
 }
 

@@ -1,6 +1,6 @@
 //! Cola local (SQLite): acumula los datos hasta poder subirlos.
 use crate::aggregate::Resolution;
-use crate::model::{Issue, ParsedFile, Row};
+use crate::model::{group_issues, Issue, ParsedFile, Row};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -87,10 +87,11 @@ impl Queue {
                 Ok(Enqueued::Added(p.rows.len()))
             }
             Some(old) => {
-                let mut map: BTreeMap<String, Row> = from_text(&old).into_iter().map(|r| (r[0].clone(), r)).collect();
+                let key = |r: &Row| (r[0].clone(), r[1].clone());
+                let mut map: BTreeMap<(String, String), Row> = from_text(&old).into_iter().map(|r| (key(&r), r)).collect();
                 let before = map.len();
                 for r in &p.rows {
-                    map.entry(r[0].clone()).or_insert_with(|| r.clone());
+                    map.entry(key(r)).or_insert_with(|| r.clone());
                 }
                 let added = map.len() - before;
                 if added == 0 {
@@ -119,18 +120,21 @@ impl Queue {
                 file_name: r.get(0)?, date: r.get(1)?, rows: r.get(2)?, status: r.get(3)?, message: r.get(4)?,
                 source: r.get(5)?, added_at: r.get(6)?, uploaded_at: r.get(7)?, attempts: r.get(8)?,
                 inserted: r.get(9)?, skipped: r.get(10)?, error_count: r.get(11)?, warning_count: r.get(12)?,
-                issues: serde_json::from_str(&issues).unwrap_or_default(),
+                issues: group_issues(serde_json::from_str(&issues).unwrap_or_default()),
             })
         })?;
         Ok(it.collect::<Result<_, _>>()?)
     }
 
-    /// Lo que toca enviar. Los parciales solo en modo horario: en «original» se
-    /// mezclarían con las horas ya subidas de ese día.
+    /// Lo que toca enviar, errores incluidos (se reintentan solos). Los parciales, y los
+    /// errores con filas ya subidas, solo en modo horario: en «original» se mezclarían
+    /// con las horas ya subidas de ese día.
     pub fn pending(&self, resolution: Resolution) -> R<Vec<String>> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
-            "select file_name from queue where status='pending' or (?1 and status='partial') order by date asc",
+            "select file_name from queue
+             where status='pending' or (?1 and status='partial') or (status='error' and (?1 or inserted=0))
+             order by date asc",
         )?;
         let v = st.query_map([resolution == Resolution::Hour], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(v)
@@ -210,6 +214,29 @@ mod tests {
         q.mark("2021-10-16.txt", "partial", "", 0, 0).unwrap();
         assert_eq!(q.pending(Resolution::Hour).unwrap(), ["2021-10-16.txt"]);
         assert!(q.pending(Resolution::Original).unwrap().is_empty());
+    }
+
+    #[test]
+    fn errors_are_sent_again_unless_they_would_mix_resolutions() {
+        let q = Queue::open_in_memory().unwrap();
+        q.enqueue(&day()).unwrap();
+        q.mark("2021-10-16.txt", "error", "fallo de comunicación", 0, 0).unwrap();
+        assert_eq!(q.pending(Resolution::Hour).unwrap(), ["2021-10-16.txt"]);
+        assert_eq!(q.pending(Resolution::Original).unwrap(), ["2021-10-16.txt"]);
+        q.mark("2021-10-16.txt", "error", "fallo de comunicación", 1, 0).unwrap();
+        assert_eq!(q.pending(Resolution::Hour).unwrap(), ["2021-10-16.txt"]);
+        assert!(q.pending(Resolution::Original).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_stations_at_the_same_time_are_both_kept() {
+        let q = Queue::open_in_memory().unwrap();
+        let mut d = day();
+        d.rows.truncate(1);
+        q.enqueue(&d).unwrap();
+        d.rows[0][1] = "otra".into();
+        assert_eq!(q.enqueue(&d).unwrap(), Enqueued::Merged(1));
+        assert_eq!(q.load_rows("2021-10-16.txt").unwrap().len(), 2);
     }
 
     #[test]

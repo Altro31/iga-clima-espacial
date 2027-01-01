@@ -1,6 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Collapsible, DataTable, type DataTableColumn } from "nsh/base";
 import type { Preview } from "../api";
+import { issueCount } from "../lib/format";
 import { Alert, Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
@@ -63,7 +64,7 @@ export default function PreviewCard(props: { preview: Preview }) {
           >
             <View class="flex-row items-center gap-2">
               <Button
-                label={`Avisos y filas descartadas (${props.preview.issues.length})`}
+                label={`Avisos y filas descartadas (${props.preview.issues.reduce((n, issue) => n + issueCount(issue), 0)})`}
                 expanded={open()}
                 onPress={() => open.set(!open())}
               />

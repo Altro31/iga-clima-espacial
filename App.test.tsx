@@ -2,6 +2,7 @@
 // El envío necesita `IGA_DATABASE_URL` apuntando a una base de pruebas con las tablas
 // `csv_file` y `metrics` (ver core/tests/db_integration.rs).
 import { expect, open, test } from "nsh/test";
+import { fileURLToPath } from "url";
 
 const fixture = new URL("./core/tests/fixtures/2021-10-16.txt", import.meta.url).href;
 const DROP = "text:Suelta aquí los archivos de la estación";
@@ -27,6 +28,13 @@ test("un archivo soltado se revisa, se envía y se puede quitar", async () => {
   await app.waitFor("text:/Enviado: [0-9]+ filas nuevas/", { timeout: 10_000 });
   await app.waitFor("text:/Subido|Ya estaba en la BD/");
 
+  // quitar pide confirmación: cancelar lo deja donde está
+  let answer = "Cancelar";
+  app.onDialog(() => answer);
+  await app.press("label:Quitar 2021-10-16");
+  await app.waitUntil(() => app.dialogs().length === 1);
+  expect(app.shows("Cola de envío")).toBe(true);
+  answer = "Quitar";
   await app.press("label:Quitar 2021-10-16");
   await app.waitUntil(() => !app.shows("Cola de envío"));
 });
@@ -51,7 +59,6 @@ test("guardar CSV escribe las filas en el destino elegido", async () => {
   await app.waitFor("label:Guardar CSV de 2021-10-16");
   await app.press("label:Guardar CSV de 2021-10-16");
   await app.waitFor("text:/CSV guardado: 1 filas/");
-  await app.press("label:Quitar 2021-10-16");
 });
 
 test("en el móvil los archivos se eligen con el selector y no hay carpeta vigilada", async () => {
@@ -96,4 +103,59 @@ test("sin paquete OTA se ofrece la app completa con el aviso de nsh", async () =
     },
   });
   await app.waitUntil(() => JSON.stringify(asked) === '{"quiet":true}');
+});
+
+async function watching(dir: string) {
+  const app = await open("./App.tsx", {
+    platform: "linux",
+    clock: {},
+    modules: { "nsh/desktop": { "FileDialog.openFolder": async () => dir } },
+  });
+  await app.waitFor("Examinar archivos");
+  await app.press("Elegir…");
+  await app.waitFor("Quitar carpeta");
+  await app.clock!.fastForward(30_000); // la siguiente pasada de fondo
+  return app;
+}
+
+test("la carpeta vigilada avisa de un archivo que no sirve", async () => {
+  const app = await watching(fileURLToPath(new URL("./core/tests/fixtures/carpeta", import.meta.url).href));
+  await app.waitFor("text:/2021-10-17.txt — El archivo no contiene/");
+  await app.press("Descartar avisos");
+  await app.waitUntil(() => !app.shows("Archivos rechazados"));
+});
+
+test("una carpeta que no está disponible se avisa", async () => {
+  const app = await watching("/no/existe/iga");
+  await app.waitFor("text:/No se puede leer esta carpeta/");
+});
+
+test("sin conexión se dice por qué", async () => {
+  const error = "no se pudo conectar a la base de datos: el servidor no respondió en 10 s";
+  const app = await open("./App.tsx", {
+    platform: "linux",
+    modules: {
+      "iga-native": {
+        "Importer.checkDb": async () => {
+          throw new Error(error);
+        },
+        "Importer.tick": async () => ({
+          online: false, error, changed: false, watch_unavailable: null, files: { accepted: [], rejected: [] },
+        }),
+      },
+    },
+  });
+  await app.waitFor("text:/el servidor no respondió en 10 s/");
+});
+
+test("las líneas con el mismo motivo salen en una sola entrada", async () => {
+  const app = await open("./App.tsx", { platform: "linux" });
+  await app.waitFor("Examinar archivos");
+  await app.press("label:Envío automático");
+  await app.waitFor("Desactivado");
+  await app.dropFiles(DROP, [new URL("./core/tests/fixtures/cortado/2021-10-16.txt", import.meta.url).href]);
+  await app.waitFor("label:Vista previa de 2021-10-16, Pendiente");
+  await app.press("label:Vista previa de 2021-10-16, Pendiente");
+  await app.waitFor("Avisos y filas descartadas (3)");
+  await app.waitFor("text:/Líneas 2–4, descartadas: la línea está incompleta/");
 });

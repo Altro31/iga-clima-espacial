@@ -67,7 +67,7 @@ async fn offline_queue_flushes_in_order_when_db_returns() {
     }
     // BD caída: puerto cerrado -> todo sigue pendiente
     let down = Url("postgresql://postgres@127.0.0.1:1/postgres".into());
-    assert!(matches!(flush(&q, &down, Resolution::Hour, "2021-10-19 08:00:00").await, Err(ImportError::Connect)));
+    assert!(matches!(flush(&q, &down, Resolution::Hour, "2021-10-19 08:00:00").await, Err(ImportError::Connect(_))));
     assert_eq!(q.pending(Resolution::Hour).unwrap().len(), 3);
     // vuelve la BD
     let rep = flush(&q, &Url(url()), Resolution::Hour, "2021-10-19 08:00:00").await.unwrap();
@@ -113,5 +113,31 @@ async fn half_hour_is_sent_once_and_complete() {
     q.enqueue(&half).unwrap();
     flush(&q, &Url(url()), Resolution::Hour, "2021-10-16 05:00:00").await.unwrap();
     assert_eq!(flush(&q, &Url(url()), Resolution::Hour, "2021-10-17 08:00:00").await.unwrap().rows_inserted, 1);
+    assert_eq!(q.list().unwrap()[0].status, "uploaded");
+}
+
+#[tokio::test]
+#[ignore]
+async fn two_stations_dedupe_apart_and_errors_go_again() {
+    let mut c = connect(&Url(url())).await.unwrap();
+    c.batch_execute(DDL).await.unwrap();
+    let mut d = day();
+    d.rows.truncate(2);
+    upload(&mut c, &d.file_name, &d.rows, Resolution::Original).await.unwrap();
+    let mut other = d.rows.clone();
+    other.iter_mut().for_each(|r| r[1] = "otra".into());
+    d.rows.extend(other);
+    let r = upload(&mut c, &d.file_name, &d.rows, Resolution::Original).await.unwrap();
+    assert_eq!((r.rows_inserted, r.rows_skipped), (2, 2));
+
+    // falla la subida (no hay tabla); al arreglarse, el siguiente envío la recoge solo
+    let q = Queue::open_in_memory().unwrap();
+    q.enqueue(&day()).unwrap();
+    c.batch_execute("drop table metrics").await.unwrap();
+    let rep = flush(&q, &Url(url()), Resolution::Hour, "2021-10-19 08:00:00").await.unwrap();
+    assert_eq!(rep.failed.len(), 1);
+    c.batch_execute(DDL).await.unwrap();
+    let rep = flush(&q, &Url(url()), Resolution::Hour, "2021-10-19 08:00:00").await.unwrap();
+    assert_eq!(rep.rows_inserted, 1);
     assert_eq!(q.list().unwrap()[0].status, "uploaded");
 }

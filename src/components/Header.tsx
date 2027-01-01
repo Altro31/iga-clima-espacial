@@ -37,6 +37,9 @@ export default function Header(props: { empty: boolean; connection: Connection }
           <DbStatus status={props.connection.status()} onPress={props.connection.check} />
           <HelpTip k="db" />
         </View>
+        <If when={props.connection.reason()}>
+          {(reason) => <Text class="w-full text-right text-xs text-destructive">{reason()}</Text>}
+        </If>
       </View>
     </Collapsible>
   );

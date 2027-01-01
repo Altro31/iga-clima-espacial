@@ -151,9 +151,9 @@ fn read_header(first: &[String], log: &mut IssueLog) -> Result<(Vec<Option<usize
 }
 
 /// Convierte las celdas de la línea `ln` en una fila; si no sirve, anota por qué.
-fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool, log: &mut IssueLog) -> Option<Row> {
+fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool, rounded: &mut usize, log: &mut IssueLog) -> Option<Row> {
     if cells.len() != map.len() {
-        log.push(Issue::new(ln, Severity::Error, "WRONG_FIELD_COUNT", format!("Fila {ln} descartada: tiene {} columnas y se esperaban {}.", cells.len(), map.len())));
+        log.push(Issue::new(ln, Severity::Error, "WRONG_FIELD_COUNT", format!("tiene {} columnas y se esperaban {}.", cells.len(), map.len())));
         return None;
     }
     let mut dst: Vec<Option<&str>> = vec![None; 18];
@@ -163,7 +163,7 @@ fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool
     let mut row: Row = vec![String::new(); 18];
     let mut ok = true;
     let fail = |code: &str, msg: String, log: &mut IssueLog, ok: &mut bool| {
-        log.push(Issue::new(ln, Severity::Error, code, format!("Fila {ln} descartada: {msg}")));
+        log.push(Issue::new(ln, Severity::Error, code, msg));
         *ok = false;
     };
     match dst[0].and_then(normalize_datetime) {
@@ -187,6 +187,11 @@ fn parse_row(ln: usize, cells: &[String], map: &[Option<usize>], comma_dec: bool
                 let v: f64 = n.parse().unwrap();
                 if let Some(m) = check_range(i, v) {
                     fail("OUT_OF_RANGE", format!("{m}."), log, &mut ok);
+                } else if matches!(spec.unit, 'D' | 's') && n.contains('.') {
+                    // direcciones y duraciones son enteras en la BD: un decimal haría fallar todo el día
+                    let width = if spec.unit == 'D' { 3 } else { 1 };
+                    row[2 + i] = format!("{:0width$}", v.round() as i64);
+                    *rounded += 1;
                 } else {
                     row[2 + i] = n;
                 }
@@ -225,19 +230,23 @@ pub fn parse_csv(source_name: &str, bytes: &[u8]) -> Result<Vec<ParsedFile>, Rej
     let mut log = IssueLog::default();
     let (map, data_start) = read_header(&first, &mut log)?;
 
-    let mut days: BTreeMap<String, BTreeMap<String, Row>> = BTreeMap::new();
-    let mut dup = 0usize;
+    let mut days: BTreeMap<String, BTreeMap<(String, String), Row>> = BTreeMap::new();
+    let (mut dup, mut rounded) = (0usize, 0usize);
     for (ln, line) in &lines[data_start..] {
-        let Some(mut row) = parse_row(*ln, &split_line(line, delim), &map, comma_dec, &mut log) else {
+        let Some(mut row) = parse_row(*ln, &split_line(line, delim), &map, comma_dec, &mut rounded, &mut log) else {
             continue;
         };
         let date = row[0][..10].to_string();
         row[17] = format!("{date}.txt");
         let day = days.entry(date).or_default();
-        if day.contains_key(&row[0]) { dup += 1; } else { day.insert(row[0].clone(), row); }
+        let key = (row[0].clone(), row[1].clone());
+        if day.contains_key(&key) { dup += 1; } else { day.insert(key, row); }
     }
     if dup > 0 {
-        log.push(Issue::new(0, Severity::Warning, "DUPLICATE_ROWS", format!("{dup} filas repetidas (misma fecha y hora) se ignoraron.")));
+        log.push(Issue::new(0, Severity::Warning, "DUPLICATE_ROWS", format!("{dup} filas repetidas (misma estación, fecha y hora) se ignoraron.")));
+    }
+    if rounded > 0 {
+        log.push(Issue::new(0, Severity::Warning, "ROUNDED", format!("{rounded} valores de dirección o duración tenían decimales y se redondearon.")));
     }
     if days.is_empty() {
         return Err(Rejection {
@@ -292,6 +301,27 @@ mod tests {
         assert_eq!(f[0].rows[0][1], "meteo_IGA");
         assert_eq!(f[0].rows[0][5], "0.1");
         assert_eq!(f[0].file_name, "2021-10-16.txt");
+    }
+
+    #[test]
+    fn two_stations_keep_their_rows() {
+        let mut rows = real().rows[..2].to_vec();
+        let mut other = rows.clone();
+        other.iter_mut().for_each(|r| r[1] = "otra".into());
+        rows.extend(other);
+        let f = parse_csv("x.csv", rows_to_csv(&rows).as_bytes()).unwrap();
+        assert_eq!(f[0].rows.len(), 4);
+        assert_eq!(f[0].warning_count, 0);
+    }
+
+    #[test]
+    fn decimal_integers_are_rounded_and_reported() {
+        let mut row = real().rows[0].clone();
+        row[3] = "21.6".into(); // dirección media
+        row[12] = "9.4".into(); // duración de la lluvia
+        let f = parse_csv("x.csv", rows_to_csv(&[row]).as_bytes()).unwrap();
+        assert_eq!((f[0].rows[0][3].as_str(), f[0].rows[0][12].as_str()), ("022", "9"));
+        assert_eq!(f[0].issues[0].code, "ROUNDED");
     }
 
     #[test]
