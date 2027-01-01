@@ -8,10 +8,11 @@ import Options from "./src/components/Options";
 import PreviewCard from "./src/components/PreviewCard";
 import QueueCard from "./src/components/QueueCard";
 import RejectedFiles from "./src/components/RejectedFiles";
+import UpdateReady from "./src/components/UpdateReady";
 import { createImporter } from "./src/state/importer";
 
 function App() {
-  const { log, settings, queue, connection, imports, sync } = createImporter();
+  const { log, settings, queue, connection, imports, sync, updates } = createImporter();
   const dragging = signal(false);
 
   return (
@@ -27,6 +28,9 @@ function App() {
       <Scroll class="flex-1">
         <View class="w-full max-w-6xl gap-4 self-center px-4 py-5 pt-[env(safe-area-inset-top)] sm:px-7">
           <Header empty={queue.empty()} connection={connection} />
+          <If when={updates.ready()}>
+            <UpdateReady onRestart={updates.restart} />
+          </If>
           <Options settings={settings} queue={queue} sync={sync} />
           <DropZone large={queue.empty()} dragging={dragging()} onPick={() => void imports.pick()} />
           <If when={imports.rejected().length > 0}>

@@ -53,3 +53,27 @@ La app usa la variable de entorno `IGA_DATABASE_URL`; si no está, la URL que se
 
 ## Releases
 Un tag `vX.Y.Z` o una ejecución manual de **Release** compila y publica todo. Secretos opcionales para firmar Android: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`.
+
+## Actualizaciones
+La app se actualiza sola desde el último release de GitHub con lo que trae NSH (`nsh/updater`):
+
+- **OTA** (solo la interfaz TSX, las cinco plataformas): se descarga sola y pide reiniciar.
+- **App completa** (Rust o `nsh` nuevos; Linux, Windows, macOS y Android): el aviso de `nsh`, en inglés.
+- **Descargas reducidas:** cada release lleva parches desde el anterior; quien no pueda usarlos baja el archivo entero.
+
+### Activarlas (una vez)
+```bash
+scripts/ota-setup.sh   # necesita nsh, jq y gh; crea keys/, las apunta en nsh.json y sube los secretos
+git commit -am "chore: enable app updates"
+```
+Mientras `nsh.json` no tenga `updater`, los releases salen como hasta ahora.
+
+- `keys/root.secret` no va al repo: guárdalo fuera del equipo. Quien lo tenga puede hacer que las apps instaladas ejecuten su código.
+- El certificado caduca a los 365 días: vuelve a ejecutar el script (con tu carpeta `keys/`) antes.
+- Android solo actualiza la app completa con tu keystore (secretos de arriba). iOS solo recibe OTA.
+- Las apps instaladas antes de activarlas no se actualizan solas: instálalas a mano una vez.
+
+### Publicar
+Sube un tag `vX.Y.Z` mayor que el anterior. Una ejecución manual o un tag con sufijo (`v1.0.0-beta`) sale como prerelease y las apps no lo ven.
+
+Si cambias lo que `ext/iga-native` expone a la interfaz, sube la `version` de su `Cargo.toml` (y `nsh.lock`): así las apps antiguas no reciben por OTA una interfaz que no pueden ejecutar. Los cambios en `core/` solo llegan con la app completa.
