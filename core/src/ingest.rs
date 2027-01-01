@@ -3,6 +3,7 @@ use crate::model::{Issue, Rejection};
 use crate::queue::{Enqueued, Queue};
 use crate::{csv_input, parser};
 use serde::Serialize;
+use std::path::PathBuf;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Accepted {
@@ -26,6 +27,23 @@ pub struct Rejected {
 pub struct EnqueueReport {
     pub accepted: Vec<Accepted>,
     pub rejected: Vec<Rejected>,
+}
+
+/// Lee archivos por su ruta y los encola.
+pub fn enqueue_paths(queue: &Queue, paths: &[PathBuf]) -> EnqueueReport {
+    let mut rep = EnqueueReport::default();
+    for p in paths {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("archivo");
+        match std::fs::read(p) {
+            Ok(b) => enqueue_bytes(queue, name, &b, &mut rep),
+            Err(e) => rep.rejected.push(Rejected {
+                name: name.into(),
+                reason: format!("No se pudo leer el archivo: {e}"),
+                issues: vec![],
+            }),
+        }
+    }
+    rep
 }
 
 /// Procesa un archivo (por su nombre y bytes) y lo encola.

@@ -6,8 +6,10 @@ pub mod csv_input;
 pub mod import;
 pub mod ingest;
 pub mod model;
+pub mod output;
 pub mod parser;
 pub mod queue;
+pub mod settings;
 pub mod sync;
 
 pub use aggregate::{aggregate_hourly, Aggregated, Resolution};
