@@ -1,0 +1,9 @@
+# El ejecutable de los paquetes se compila para tamaño en vez de para velocidad.
+[profile.runner]
+opt-level = "s"
+
+# Salvo el intérprete de JS y el cálculo de la disposición, que son el camino caliente.
+[profile.runner.package.quickjs-jit-sys]
+opt-level = 3
+[profile.runner.package.taffy]
+opt-level = 3
